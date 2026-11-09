@@ -3640,11 +3640,27 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
                     r.counterexample.get(k.substring(0, br) + '?null') != 1L) {
                     r.textValues.put(k, groovyStringLiteral(v))
                 }
+                // Phase 551 — a String field read through an object parameter (a record accessor `m.whom`, Phase 45's
+                // `m$whom`), as the source spells it, where Phase 369 shows an int one: a handler has no failing call
+                // to carry it, so without this a string guard's refutation showed no values at all. A null component
+                // leaves its text unconstrained, so the model gives it none and nothing is shown.
+                String sf = stringParamField(k)
+                if (sf != null) r.textValues.put(sf, groovyStringLiteral(v))
             }
         }
         // Phase 430 — a boolean's model value is 0/1: shown as the false/true the source would print
         r.booleanKeys = new LinkedHashSet<String>(display.keySet().findAll { String k -> isBooleanShown(k) })
         r
+    }
+
+    /** Phase 551 — {@code m.whom} for the key {@code m$whom} the Encoder shows a record parameter's String component
+     *  under ({@code showRecordComponent}); null for any other key */
+    private String stringParamField(String k) {
+        int dl = k.indexOf('$')
+        if (dl <= 0 || k.indexOf('$', dl + 1) >= 0) return null
+        ClassNode ot = currentObjectParams.get(k.substring(0, dl))
+        FieldNode f = ot?.getDeclaredField(k.substring(dl + 1))
+        f != null && f.type?.name == 'java.lang.String' ? k.substring(0, dl) + '.' + f.name : null
     }
 
     /**
@@ -4496,6 +4512,19 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
             String tn = pn.type?.name
             if (tn in INT_TYPE_NAMES) props.add("${pn.name}: ${v}".toString())
             else if (tn in BOOL_TYPE_NAMES) props.add("${pn.name}: ${v == 1L}".toString())
+        }
+        // Phase 551 — a String property the model fixed (`b$whom`, a String-sorted value): its text, or null (written
+        // only over an initializer: otherwise the default says it); non-null with no text, the empty string (left out,
+        // it would be null, which may throw where the model said it doesn't).
+        // Before, `f(B b) { if (b.whom == 'z') return 0; 1 }` against `result != 0` refuted with `f(new B())`, which passes.
+        for (PropertyNode pn : t.properties) {
+            if (pn.isStatic() || pn.type?.name != 'java.lang.String') continue
+            String sn = p.name + '$' + pn.name
+            String text = sortedCe?.get(sn)
+            Long isNull = ce.get(sn + '?null')
+            if (isNull == 1L) { if (pn.field?.hasInitialExpression()) props.add("${pn.name}: null".toString()) }
+            else if (text != null) props.add("${pn.name}: ${groovyStringLiteral(text)}".toString())
+            else if (isNull == 0L) props.add("${pn.name}: ''".toString())
         }
         // Phase 413 — a modelled receiver array (`h$arr`): its nullness, length and the elements the model fixed
         for (PropertyNode pn : t.properties) {

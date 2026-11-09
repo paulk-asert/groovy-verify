@@ -22939,6 +22939,44 @@ no internal error), with the suggested contract (proved), an int helper given a 
 
 Mutation-checked: 2 of 2 killed — no decline (1: the crash is back), every typed call declined (1).
 
+## Phase 551 — String values in a counterexample and a failing call  *(shipped — honesty of the message)*
+
+Found drafting the Pekko part of the blog's compile-time checking section: the post's greeter, taught to skip a long name
+(`if (command.whom.size() > 40) return this`), is refuted for its missed reply with no `counterexample:` line, while
+Phase 541's numeric guard shows `message.n = -1`. Not a pack gap: `@Ensures({ result != 0 }) static int f(R r) { if
+(r.whom.size() > 40) return 0; 1 }` showed no values either, where an int component shows `r.n = 41`. Phase 543 shows a
+record parameter's int and boolean components (`Encoder.showRecordComponent`, under `r$n`) and skipped a String one, and
+a display alias was read back only as an Int or a boolean. A String parameter itself was never affected: its text is in
+the failing call. A handler has none (only Pekko calls it), so nothing carried the value.
+
+Probing the neighbouring shape found a false failing call, at HEAD before this phase: a final class parameter's String
+property (`final class B { String whom }`), under `if (b.whom == 'z') return 0` against `result != 0`, refuted with
+`fails on: f(new B())`, which passes (`whom` is null). Phase 369's `new B(…)` takes the int and boolean properties the
+model fixed and left the String one out.
+
+- **A String component or property, as read, is shown** as the text the model gives it: `counterexample: m.whom = "x"`.
+  For a record, the Encoder now shows a String component under `m$whom` and Z3Backend reads a String-sorted alias back;
+  a class's String property was already a String variable. The checker shows either as the source spells it, beside the
+  int values (`CheckResult.textValues`, display only).
+- **A class parameter's String property is built into the failing call:** `f(new B(whom: "z"))`, `new B(n: 7, whom:
+  "q")`; when the model makes it null, `whom: null` over an initializer (left out otherwise: the default is null), and
+  `whom: ''` when non-null with no text (left out, the field would be null, which may not fail).
+- **A record's String component is still not built into a call:** Phase 543's call takes int and boolean components
+  only, so such a record is still withheld from `fails on:`.
+- **A null record component shows no text:** its text is unconstrained, so the model gives it none.
+
+The text is the solver's choice: for `size() > 40` it is `"ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghi"`, any 41
+characters.
+
+**Shipped tests:** group `P551 string components` (G592), 13 cases: a class parameter's String property in the call
+(alone, with an int one, a length the model fixed, non-null with no text, null by default, null over an initializer); a reply missed under
+a string equality (`m.whom = "x"`) and a string length, an int guard (still the int, no text), a null guard (no text), a
+refuted postcondition (shown) and no call built from the record; and the blog's greeter as the post prints it.
+
+Mutation-checked: 7 of 7 killed — the component not shown by the Encoder (5), the alias not read back (5), the key not
+displayed (6), no String property in the call (5), no explicit null (1), null always written (1), no empty string (1). A guard on a record
+component's null flag survived (no model gives a null component text) and was removed.
+
 ## Perf ceilings re-based (after Phase 542)
 
 The JUnit `test` run (the only place `PerfBudget` is asserted) passed at Phase 542 at 20,961 solver checks / 13,171

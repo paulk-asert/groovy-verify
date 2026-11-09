@@ -589,11 +589,13 @@ class Encoder implements TheoryApi {
      * Phase 543 — show a record parameter's component, as read, under {@code r$n}: the name a class parameter's field
      * has (Phase 436), so the counterexample shows {@code r.n = -1} and the failing call builds {@code new R(-1)}. A
      * record is immutable, so the read is the entry value, as long as the parameter itself is never reassigned. An int
-     * or boolean component only: those are the values the model pins.
+     * or boolean component only: those are the values the model pins. Phase 551 — a String one too, shown (not built
+     * into the call: Phase 543's call takes int and boolean components only) as the text the model gives it.
      */
     private void showRecordComponent(Expression obj, FieldNode comp, Object sel) {
         if (assumingCells || comp == null || vcMethod == null || !(obj instanceof VariableExpression)) return
-        if (!(isIntLikeType(comp.type) || ClassHelper.isPrimitiveBoolean(comp.type))) return
+        if (!(isIntLikeType(comp.type) || ClassHelper.isPrimitiveBoolean(comp.type) ||
+              comp.type?.name == 'java.lang.String')) return
         String n = ((VariableExpression) obj).name
         if (!vcMethod.parameters.any { it.name == n } || reassignsParameter(n)) return
         session.displayAs(n + '$' + comp.name, sel)

@@ -2161,11 +2161,13 @@ class Z3Session implements SmtSession {
         }
         // Phase 311 — source names whose value at the reported point is a hidden internal symbol (the state AFTER a
         // replay); shown under the source name, overriding that name's entry-state symbol.
+        Map<String, String> aliasTexts = new LinkedHashMap<String, String>()   // Phase 551 — a String-sorted one's text
         displayAliases.each { String name, Expr t ->
             Expr v = m.evaluate(t, false)
             if (v instanceof IntNum) ce[name] = clampInt64((IntNum) v)
             else if (v.isTrue()) ce[name] = 1L
             else if (v.isFalse()) ce[name] = 0L
+            else if (v.isString()) aliasTexts[name] = cleanZ3String(v.getString())
         }
         // Array contents the model committed to (Phase 9 slice 2): `recv[k]` for k in [0, size).
         // `model_completion = false` so only *constrained* elements are pinned — unconstrained ones
@@ -2192,7 +2194,7 @@ class Z3Session implements SmtSession {
         // (`String!val!1`) instead of one of our minted constants (`String!val_admin`); the
         // model still satisfies the constraint that they're equal, which equality-evaluation
         // recovers. Const-name string-matching alone misses these synthetic-name cases.
-        Map<String, String> sce = [:]
+        Map<String, String> sce = new LinkedHashMap<String, String>(aliasTexts)
         sortedVars.each { String key, Expr var ->
             int vColon = key.indexOf(':')
             String name = vColon >= 0 ? key.substring(0, vColon) : key
