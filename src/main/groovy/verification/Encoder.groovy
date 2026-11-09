@@ -9699,6 +9699,13 @@ class Encoder implements TheoryApi {
         for (int ai = 0; ai < c.args.size(); ai++) {
             Expression a = c.args.get(ai)
             ClassNode pt = (pts != null && ai < pts.length) ? pts[ai] : null
+            // Phase 550 — a String actual for a formal of another type (`sb(Object o)` called as `sb('k')`: an Object is an
+            // Int handle, a String a String term): no shared symbol can take it — `declare-fun sb (Int) Int` was applied to
+            // a String and the method's implicit checks crashed. Declined: the call is no pure term here, and its contract
+            // (or its frame) reads it instead. (Comparing sorts generally declined enum lattices' calls, whose static
+            // types don't always name the sort they translate in.)
+            ClassNode at = pt != null && pt.name != 'java.lang.String' ? staticTypeOf(a) : null
+            if (at != null && at.name == 'java.lang.String') return null
             Object h = (pt != null && pt.name == 'java.lang.String')
                 ? translateInSort(a, session.declareSort('String'))
                 : translate(a)

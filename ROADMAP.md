@@ -22782,7 +22782,7 @@ it the same way).
   b.append('x')`, `mk` calling an unspecified static) is reported with a false failing call, `fails on: run()`; the same
   call as a bare statement (`mk()`) correctly withholds it. In Pekko terms: a guardian held in a local built by a user
   method (`Behavior<…> g = Main.create(); ActorSystem.create(g, …)`).
-- A user method taking `Object`, called with a `String` (`sb('k')`), crashes the implicit checks: "Sort mismatch at
+- (Fixed in Phase 550.) A user method taking `Object`, called with a `String` (`sb('k')`), crashes the implicit checks: "Sort mismatch at
   argument #1 for function (declare-fun sb (Int) Int) supplied sort is String" (a loud skip).
 
 **Boundary:** a constructor that delegates (`this(context, …)`), or whose class extends AbstractBehavior through another
@@ -22831,7 +22831,7 @@ a call's value is in every model on its path, whether or not the failure rests o
 obligation still fail for every value the contract allows?), and is recorded below.
 
 **Found, not fixed:** (1) the contract-bounded value above (fixed in Phase 548); (2) the Phase 546 crash, a user method taking `Object`
-called with a `String` ("Sort mismatch … supplied sort is String").
+called with a `String` ("Sort mismatch … supplied sort is String"; fixed in Phase 550).
 
 **Shipped tests:** group `P547 false failing calls` (G588), 7 cases: (A) the assigned unframable call, with and without a
 parameter, and the bare one that already named none; (B) the null a contract never mentions (the note pinned), settled by
@@ -22911,6 +22911,33 @@ shadowed fields) when `_` is read in the body or in a loop's contract, or is a p
 block, of one written type, with no closure reading `_`, which does replace the value. Siblings' `_` don't overlap.
 
 **Shipped tests:** group `P549 redeclared underscore` (G590), 14 cases. The inner-block and loop-body cases proved before.
+
+## Phase 550 — a String given to an Object formal  *(shipped — robustness: a crash)*
+
+The last finding of Phase 546's probe: `static StringBuilder sb(Object o) { new StringBuilder() }` called as `sb('k')`
+skipped the method's implicit checks, `an internal error: Sort mismatch at argument #1 for function (declare-fun sb (Int)
+Int) supplied sort is String` (loud, but every assertion, null dereference and bound in the method went unchecked).
+Phase 8a models a same-class pure call as a shared uninterpreted symbol over Int arguments, and an `Object` formal is an
+Int handle; Phase 211 gave a String-typed formal its String sort, but a String *actual* for another formal reached
+`uninterpretedFunc` unchecked.
+
+Such a call is now declined as a pure term (`Encoder.translateCall`): it is read as any other call is, through its
+contract, or as unknown. So `sb('k')` gives Phase 547's note (its contract doesn't rule out null) and verifies with the
+`@Ensures({ result != null })` the note suggests.
+
+**Tried and narrowed:** declining on any sort difference between a formal's type and the actual's static type also
+declined twenty cases over enum security lattices (`leq`, `join`, `meet`), whose static types don't always name the sort
+they translate in. The check is the crash's own shape: a String actual, a formal of another type.
+
+**Boundary:** a declined call used directly as an index (`a[three('k')]`) is outside the fragment, loudly (an index isn't
+hoisted to a local); held in a local first, it is read through its @Ensures. Other sort mismatches (a decimal for an
+`Object`, say) aren't known to occur and aren't declined.
+
+**Shipped tests:** group `P550 pure call sorts` (G591), 5 cases: the String to an Object formal (checked, the null note,
+no internal error), with the suggested contract (proved), an int helper given a String through a local (proved by its
+@Ensures) and directly as an index (skipped loudly), and an actual of the formal's own sort (still a pure term, proved).
+
+Mutation-checked: 2 of 2 killed — no decline (1: the crash is back), every typed call declined (1).
 
 ## Perf ceilings re-based (after Phase 542)
 
