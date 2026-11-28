@@ -488,28 +488,30 @@ class Calc implements NonZero {
 (The interface itself carries no `@TypeChecked` — its contract closure is stock groovy-contracts; only the
 implementing class is verified, against the contract it inherits.)
 
-**Traits.** A trait's class `@Invariant` is enforced across the `implements` axis (the same monitor-invariant
-proof, one axis over) — on the trait's *own* default methods **and** every implementing class's methods, which
-all reason over the woven trait state. A wrap-around counter — the trait owns the state, a wrapping `inc`, and
-the `0..9` invariant; an implementing class adds a wrapping `dec` — proves both methods keep the counter in
-range:
+**Traits.** An implementing class's `@Invariant` over trait state is enforced on the trait's default methods
+**and** the class's own, which all reason over the woven trait state. (Groovy 6.0.1 rejects a groovy-contracts
+annotation on the trait itself, or on a trait method with a body — GROOVY-12741; an abstract trait method may
+still carry one.) A wrap-around counter — the trait owns the state and a wrapping `inc`; an implementing class
+adds the `0..9` invariant and a wrapping `dec` — proves both methods keep the counter in range:
 
 <!-- doclint:ignore README illustration: trait wrap-around Counter -->
 ```groovy
-@Invariant({ 0 <= count && count <= 9 })
 trait Counter {
     int count
     int getCount() { count }
     void inc() { count = (count == 9 ? 0 : count + 1) }   // trait's own method — proven to wrap, not overflow
 }
 
+@Invariant({ 0 <= count && count <= 9 })
 class WrapCounter implements Counter {
     void dec() { count = (count == 0 ? 9 : count - 1) }   // implementer's method — proven to wrap, not underflow
 }
 ```
 
 Drop the wrap from either `inc` (`count = count + 1`) or `dec` and the invariant refutes at the boundary
-(`count == 9` / `count == 0`). The trait's default method is verified by recovering its pre-weave body and
+(`count == 9` / `count == 0`). These are compile-time results: on Groovy 6.0.1 groovy-contracts' own runtime check of
+an invariant that reads a trait property calls the property's getter, which checks the invariant again, and
+overflows the stack. The trait's default method is verified by recovering its pre-weave body and
 rewriting the woven field accessors back to plain field access, so it rides the same machinery as an ordinary
 method. One honest boundary remains on both axes: a method is verified only against the contract it *declares* —
 an inherited `@Ensures` isn't re-checked against an *uncontracted* override (groovy-contracts still enforces it

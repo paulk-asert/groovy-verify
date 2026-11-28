@@ -5622,8 +5622,53 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
         }
     }
 
+    /**
+     * Groovy 6.0.1 (GROOVY-12441) — before checking a member that mentions the shared {@code THIS_EXPRESSION} or
+     * {@code SUPER_EXPRESSION}, STC rebuilds every composite expression in it, and groovy-contracts weaves the shared
+     * one into each contracted method (the arguments of its condition class's constructor). The captured body
+     * ({@link ContractExpansionTransform#copyBody}) shares the expressions STC is about to type, so after a rebuild the
+     * types land on copies it never sees. Each shared node is replaced here first, in the list or call that holds it, so
+     * STC finds none and no node changes identity. The whole module is swept, as STC may infer a later class's method
+     * while visiting this one; the sweep finds nothing the second time.
+     */
+    @Override
+    boolean beforeVisitClass(ClassNode node) {
+        List<ClassNode> classes = node.module != null ? node.module.classes : [node]
+        for (ClassNode c : new ArrayList<ClassNode>(classes)) {
+            for (MethodNode m : c.methods) unshareThis(m)
+            for (ConstructorNode m : c.declaredConstructors) unshareThis(m)
+            for (Statement s : c.objectInitializerStatements) s?.visit(UNSHARE_THIS)
+        }
+        false
+    }
+
+    private static void unshareThis(MethodNode m) { m.code?.visit(UNSHARE_THIS) }
+
+    private static Expression unshared(Expression e) {
+        e.is(VariableExpression.THIS_EXPRESSION) || e.is(VariableExpression.SUPER_EXPRESSION) ?
+            new VariableExpression(((VariableExpression) e).name) : e
+    }
+
+    private static final CodeVisitorSupport UNSHARE_THIS = new CodeVisitorSupport() {
+        // an argument list, a tuple and a list hold their elements in a live, mutable list
+        private void elements(List<Expression> es) {
+            for (int i = 0; i < es.size(); i++) {
+                Expression e = es.get(i), u = unshared(e)
+                if (!u.is(e)) es.set(i, u)
+            }
+        }
+        @Override void visitTupleExpression(TupleExpression e) { elements(e.expressions); super.visitTupleExpression(e) }
+        @Override void visitListExpression(ListExpression e) { elements(e.expressions); super.visitListExpression(e) }
+        @Override void visitMethodCallExpression(MethodCallExpression e) {
+            Expression o = e.objectExpression, u = unshared(o)
+            if (!u.is(o)) e.setObjectExpression(u)
+            super.visitMethodCallExpression(e)
+        }
+    }
+
     @Override
     boolean beforeVisitMethod(MethodNode node) {
+        unshareThis(node)   // a @TypeChecked method's class isn't visited
         Reporter.READ_NOTES.get().clear()   // Phase 361
         CLOSED_WORLD.set(ContractExpansionTransform.verifyOptionEnabled(node.declaringClass, 'closedWorld'))   // Phase 362
         CHECKED_SOURCE.set(typeCheckingVisitor?.typeCheckingContext?.source)   // Phase 472
@@ -5789,6 +5834,11 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
             List<String[]> shadowed = shadowedFieldReads(node, body, copies)
             if (!shadowed.isEmpty()) {
                 for (String[] sh : shadowed) addStaticTypeError(Reporter.formatShadowedField(sh[0], sh[1], node.name, sh[2]), node)
+                return
+            }
+            String again = redeclaredUnderscore(node, body)   // Phase 549
+            if (again != null) {
+                addStaticTypeError(Reporter.formatRedeclaredUnderscore(node.name, again), node)
                 return
             }
             currentFieldCopies = copies
@@ -24491,6 +24541,77 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
      * re-parsed {@link Expression} the encoder can translate, mirroring the
      * round-trip {@link #contractAstFor} performs for method-level pre/postconditions.
      */
+    /**
+     * Phase 549 — where {@code node} declares {@code _} again while an earlier {@code _} is in scope (GROOVY-11744, Groovy
+     * 6.0.1), or null. The two are one SMT name: an inner block's {@code int _ = 2} was an assignment to the outer, which
+     * keeps its value at runtime. No matter while {@code _} isn't read. A repeat in the same block, of one written type,
+     * with no closure reading {@code _}, does replace the earlier value, as an assignment would, and is kept.
+     */
+    static String redeclaredUnderscore(MethodNode node, Statement body) {
+        Deque<List<ClassNode>> scopes = new ArrayDeque<List<ClassNode>>()   // the types `_` is declared with, per open scope
+        List<String> inner = new ArrayList<String>()
+        boolean[] seen = new boolean[3]   // [read, read in a closure, repeated in one block]
+        int[] closures = new int[1]
+        boolean param = false
+        scopes.push(new ArrayList<ClassNode>())
+        for (Parameter p : node.parameters) if (p.name == '_') { scopes.peek().add(p.originType); param = true }
+        CodeVisitorSupport walk = new CodeVisitorSupport() {
+            private void declare(ClassNode t, String where, boolean replaces) {
+                if (!scopes.peek().isEmpty()) {
+                    // a replaced `_` has the type it was declared with; an untyped one's could differ
+                    if (!replaces || ClassHelper.isDynamicTyped(t) || scopes.peek().any { ClassNode o -> o != t }) inner.add(where)
+                    else seen[2] = true
+                } else if (scopes.any { List<ClassNode> s -> !s.isEmpty() }) inner.add(where)
+                scopes.peek().add(t)
+            }
+            private void declared(Parameter p, String where) { if (p != null && p.name == '_') declare(p.originType, where, false) }
+            private void scoped(Closure<?> c) { scopes.push(new ArrayList<ClassNode>()); try { c.call() } finally { scopes.pop() } }
+            @Override void visitBlockStatement(BlockStatement bs) { scoped { super.visitBlockStatement(bs) } }
+            @Override void visitForLoop(ForStatement fs) {
+                scoped {
+                    declared(fs.valueVariable, 'as a loop variable')
+                    declared(fs.indexVariable, 'as a loop variable')
+                    super.visitForLoop(fs)
+                }
+            }
+            @Override void visitCatchStatement(CatchStatement cs) {
+                scoped { declared(cs.variable, 'as a catch variable'); super.visitCatchStatement(cs) }
+            }
+            @Override void visitClosureExpression(ClosureExpression ce) {
+                closures[0]++
+                try {
+                    scoped {
+                        if (ce.parameters != null) for (Parameter p : ce.parameters) declared(p, 'as a closure parameter')
+                        super.visitClosureExpression(ce)
+                    }
+                } finally { closures[0]-- }
+            }
+            @Override void visitDeclarationExpression(DeclarationExpression de) {
+                de.rightExpression.visit(this)   // evaluated before the name is declared
+                Expression l = de.leftExpression
+                for (Expression v : (l instanceof TupleExpression ? ((TupleExpression) l).expressions : [l])) {
+                    if (v instanceof VariableExpression && ((VariableExpression) v).name == '_') {
+                        declare(((VariableExpression) v).originType, 'in an inner scope or with another type', true)
+                    }
+                }
+            }
+            @Override void visitVariableExpression(VariableExpression ve) {
+                if (ve.name == '_') { seen[0] = true; if (closures[0] > 0) seen[1] = true }
+            }
+        }
+        body?.visit(walk)
+        if (inner.isEmpty() && !seen[2]) return null
+        if (!seen[0] && node.code != null) {   // a loop's contract, woven into the live body
+            node.code.visit(new CodeVisitorSupport() {
+                @Override void visitDeclarationExpression(DeclarationExpression de) { de.rightExpression.visit(this) }
+                @Override void visitVariableExpression(VariableExpression ve) { if (ve.name == '_') seen[0] = true }
+            })
+        }
+        if (!seen[0] && !param) return null   // a parameter's `_` can be read by the contracts
+        if (!inner.isEmpty()) return inner.get(0)
+        seen[1] || param ? 'in the same scope' : null
+    }
+
     /**
      * Phase 497 — a field a parameter or local of {@code node} shadows, whose value this method's checks read: the SMT
      * name of a field is its own name, as is the parameter's, so the two were one value (a class invariant's

@@ -18705,6 +18705,10 @@ Found in Phase 439: an FP refutation showed no values. Z3's FP variables weren't
 Waiting on GROOVY-12538, which decides Groovy's NaN semantics; the FP model follows once it lands. Until then the
 cases here avoid NaN-dependent witnesses.
 
+*Update (Groovy 6.0.1):* it landed. `>` and `>=` on primitives with a NaN are false, as modelled, so the unsound example
+above holds (`f(Double.NaN)` now fails its precondition). Still open: `==` on boxed operands, where NaN equals NaN. The
+wrong witness remains, and `p != p` on a `Double p` verifies as true for NaN while the runtime says false.
+
 **Changed cases:** none.
 
 **Shipped tests:** group `P440 floating-point counterexample`, 3 cases: a double parameter's value and call, a float
@@ -22867,6 +22871,46 @@ value (kept), and the bound the note asks for (proved).
 Mutation-checked: 7 of 7 killed — no value taint (2), the contract a plain assertion (1), the replay binding a plain
 equality (1), nothing taken as pinned (1), the body's pin keeping the taint (4, in P461), no null-first order (1, in
 P547).
+
+## Housekeeping — Groovy 6.0.1 (release candidate)
+
+`gradle.properties` moves `groovyVersion` to 6.0.1, resolved from its release-vote staging repository
+(`orgapachegroovy-1131`: the TEMPORARY `maven { url … }` entry in `build.gradle`, `examples-dsl/build.gradle` and
+`ci/consumer-smoke/build.gradle`, to be removed once 6.0.1 is on Central). 26 cases failed on it, for two reasons.
+
+- **Expressions rebuilt before type checking (19 cases, GROOVY-12441).** STC now rewrites any member that mentions the
+  shared `VariableExpression.THIS_EXPRESSION`, rebuilding every composite expression in it, and groovy-contracts weaves
+  that node into each contracted method (`BaseVisitor.asConditionExecution`). The captured body shares the original
+  expressions, so the types landed on copies it never saw. `VerifyChecker.beforeVisitClass` replaces the shared node in
+  place first, so STC has nothing to rewrite.
+- **Contracts on traits rejected (7 cases, GROOVY-12741).** The cases move the invariant to the implementing class and
+  the default method's contract to the String-valued `@verification.Ensures`. The trait contracts probed failed at runtime
+  on 6.0.0.
+
+Upstream, both without the verifier: an early `yield` in a switch in return position under `@Ensures` or a class
+`@Invariant` is a `GroovyBugError` (it compiled on 6.0.0), and a class `@Invariant` reading a trait's property overflows
+the stack, its getter checking the invariant again (GROOVY-12742, by bisection).
+
+Landed and not yet used here: `close(Throwable)` (GROOVY-12459, Phase 313) and parallel collections on the pool in scope
+(GROOVY-12457, Phase 314).
+
+---
+
+## Phase 549 — a `_` declared again  *(shipped — soundness)*
+
+Groovy 6.0.1 allows `_` to be declared while an earlier `_` is in scope (GROOVY-11744); every other name is still an error.
+The encoder names a local by its name, so the two were one value:
+
+```groovy
+@Requires({ b }) @Ensures({ result == 2 })
+static int f(boolean b) { int _ = 1; if (b) { int _ = 2 }; return _ }   // proved; returns 1
+```
+
+A loop body's did the same to a loop invariant. Such a method is now refused (`redeclaredUnderscore`, beside Phase 497's
+shadowed fields) when `_` is read in the body or in a loop's contract, or is a parameter. Kept: a repeat in the same
+block, of one written type, with no closure reading `_`, which does replace the value. Siblings' `_` don't overlap.
+
+**Shipped tests:** group `P549 redeclared underscore` (G590), 14 cases. The inner-block and loop-body cases proved before.
 
 ## Perf ceilings re-based (after Phase 542)
 

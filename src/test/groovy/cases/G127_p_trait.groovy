@@ -22,41 +22,41 @@ import static cases.CaseDsl.*
 class G127_p_trait {
 
     /** The one-line capability description for this group — harvested into catalog.json (see Harvester). */
-    static final String DESCRIPTION = 'A trait\'s @Invariant and contracted default methods are verified on every implementing class.'
+    static final String DESCRIPTION = 'An implementing class\'s @Invariant over trait state, and a trait\'s contracted default methods, are verified on every implementing class.'
 
     static final List<Map> CASES = [
         // ---------- Phase 121: traits ----------
-        // A trait's class @Invariant is collected along the `implements` axis (walkClassInvariants walks
-        // interfaces) and enforced on every implementing class's own methods — the same monitor-invariant proof
-        // as inheritance, one axis over. A trait property (`count`) is woven onto the implementer as a field, so
-        // an implementing method that breaks the trait invariant refutes:
-        [group: 'P-trait', name: 'trait @Invariant enforced on implementing method (refutes)', ok: false, expect: 'Cannot prove class invariant',
+        // Groovy 6.0.1 (GROOVY-12741) rejects a groovy-contracts annotation on a trait, or on a trait method with a
+        // body, so the invariant sits on the implementing class, and a default method's contract is the String-valued
+        // twin. A trait property (`count`) is woven onto the implementer as a field, so an implementing method that
+        // breaks the invariant refutes:
+        [group: 'P-trait', name: 'class @Invariant over trait state enforced on implementing method (refutes)', ok: false, expect: 'Cannot prove class invariant',
          src: HDR + """
-@groovy.contracts.Invariant({ count >= 0 })
 trait Counting { int count }
 @TypeChecked(extensions = 'verification.VerifyChecker')
+@groovy.contracts.Invariant({ count >= 0 })
 class C implements Counting {
     void dec() { count = count - 1 }
 }
 """],
-        // With a guard the implementing method preserves the trait invariant.
-        [group: 'P-trait', name: 'trait @Invariant preserved by guarded implementing method', ok: true,
+        // With a guard the implementing method preserves the invariant.
+        [group: 'P-trait', name: 'class @Invariant over trait state preserved by guarded implementing method', ok: true,
          src: HDR + """
-@groovy.contracts.Invariant({ count >= 0 })
 trait Counting { int count }
 @TypeChecked(extensions = 'verification.VerifyChecker')
+@groovy.contracts.Invariant({ count >= 0 })
 class C implements Counting {
     @Requires({ count > 0 })
     void dec() { count = count - 1 }
 }
 """],
-        // An implementing method gets full functional verification over the woven trait field, with the trait
+        // An implementing method gets full functional verification over the woven trait field, with the
         // invariant in force.
         [group: 'P-trait', name: 'implementing method functional proof over trait field', ok: true,
          src: HDR + """
-@groovy.contracts.Invariant({ count >= 0 })
 trait Counting { int count }
 @TypeChecked(extensions = 'verification.VerifyChecker')
+@groovy.contracts.Invariant({ count >= 0 })
 class C implements Counting {
     @Requires({ count >= 0 })
     @Ensures({ result == count + 1 })
@@ -71,7 +71,7 @@ class C implements Counting {
          src: HDR + """
 @TypeChecked(extensions = 'verification.VerifyChecker')
 trait Clamp {
-    @Ensures({ result >= 0 })
+    @verification.Ensures('result >= 0')
     int nonNeg(int x) { x < 0 ? 0 : x }
 }
 @TypeChecked(extensions = 'verification.VerifyChecker')
@@ -82,24 +82,24 @@ class C implements Clamp { }
          src: HDR + """
 @TypeChecked(extensions = 'verification.VerifyChecker')
 trait Clamp {
-    @Ensures({ result >= 1 })
+    @verification.Ensures('result >= 1')
     int nonNeg(int x) { x < 0 ? 0 : x }
 }
 @TypeChecked(extensions = 'verification.VerifyChecker')
 class C implements Clamp { }
 """],
-        // The full wrap-around counter: the trait owns the state, a wrapping `inc` (9 -> 0), a `getCount`, and
-        // the invariant `count in 0..9`; the implementing class adds a wrapping `dec` (0 -> 9). BOTH the trait's
-        // `inc` and the class's `dec` are proven to preserve the inherited invariant.
+        // The full wrap-around counter: the trait owns the state, a wrapping `inc` (9 -> 0) and a `getCount`;
+        // the implementing class adds the invariant `count in 0..9` and a wrapping `dec` (0 -> 9). BOTH the trait's
+        // `inc` and the class's `dec` are proven to preserve the class's invariant.
         [group: 'P-trait', name: 'wrap-around counter: trait inc + class dec both preserve invariant', ok: true,
          src: HDR + """
-@groovy.contracts.Invariant({ 0 <= count && count <= 9 })
 trait Counter {
     int count
     int getCount() { count }
     void inc() { count = (count == 9 ? 0 : count + 1) }
 }
 @TypeChecked(extensions = 'verification.VerifyChecker')
+@groovy.contracts.Invariant({ 0 <= count && count <= 9 })
 class WrapCounter implements Counter {
     void dec() { count = (count == 0 ? 9 : count - 1) }
 }
@@ -107,12 +107,12 @@ class WrapCounter implements Counter {
         // A trait `inc` that forgets to wrap breaks the invariant at count == 9 — now caught (not skipped).
         [group: 'P-trait', name: 'non-wrapping trait inc breaks the invariant (refutes)', ok: false, expect: 'Cannot prove class invariant',
          src: HDR + """
-@groovy.contracts.Invariant({ 0 <= count && count <= 9 })
 trait Counter {
     int count
     void inc() { count = count + 1 }
 }
 @TypeChecked(extensions = 'verification.VerifyChecker')
+@groovy.contracts.Invariant({ 0 <= count && count <= 9 })
 class WrapCounter implements Counter { }
 """],
     ]

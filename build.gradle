@@ -60,7 +60,7 @@ tasks.named('rat') {
 }
 
 // Everything this project needs from Groovy 6 has been on Central since the 6.0.0-beta-1 release
-// (the build tracks the 6.0.0 GA release): the
+// (the build tracks 6.0.1): the
 // 6.0.0-alpha-2 surface — static @Ensures, method-level @Decreases (GROOVY-12060), nested closures in
 // contract conditions including @Ensures (GROOVY-12059 — enables the `any` / membership existential
 // surface), the native primitive `int[]` GDK `isSorted()` overload the sortedness idiom
@@ -77,6 +77,11 @@ tasks.named('rat') {
 // snapshot repo below; if a freshly-published snapshot looks stale, `--refresh-dependencies`.)
 repositories {
     mavenCentral()
+    // TEMPORARY: the Groovy 6.0.1 release-vote staging repository — remove once 6.0.1 is on Central.
+    maven {
+        url = 'https://repository.apache.org/content/repositories/orgapachegroovy-1131/'
+        content { includeGroup 'org.apache.groovy' }
+    }
     // maven { url = 'https://repository.apache.org/content/repositories/snapshots' }   // for 6.0.0-SNAPSHOT testing
 }
 

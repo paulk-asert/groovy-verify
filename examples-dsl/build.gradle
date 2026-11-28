@@ -29,6 +29,11 @@ java {
 
 repositories {
     mavenCentral()
+    // TEMPORARY: the Groovy 6.0.1 release-vote staging repository — remove once 6.0.1 is on Central.
+    maven {
+        url = 'https://repository.apache.org/content/repositories/orgapachegroovy-1131/'
+        content { includeGroup 'org.apache.groovy' }
+    }
     // maven { url = 'https://repository.apache.org/content/repositories/snapshots' }   // for 6.0.0-SNAPSHOT testing
 }
 

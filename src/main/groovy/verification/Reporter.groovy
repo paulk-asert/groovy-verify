@@ -1145,6 +1145,12 @@ class Reporter {
         "rename the ${shadower} to have it verified."
     }
 
+    /** Phase 549 — a method that declares `_` again while an earlier `_` is in scope, and reads it. */
+    static String formatRedeclaredUnderscore(String methodName, String where) {
+        "Skipped verification of ${methodName}: '_' is declared again ${where}, and '_' is read. The two aren't yet told " +
+        "apart, so the method proceeds unchecked; give the one that is read another name to have it verified."
+    }
+
     static String formatLoopSkipped(String methodName, String reason) {
         "Skipped loop verification for ${methodName} (${reason}). " +
         "The loop or its surrounding code uses a construct outside the verifier's " +
