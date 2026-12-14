@@ -338,7 +338,9 @@ implementer's `@Invariant` — worked
 through in [Inheritance, traits & behavioral subtyping](examples/miscellaneous.md#inheritance-traits--behavioral-subtyping).
 Likewise an **`interface`** method's `@Requires` / `@Ensures` is inherited by every implementer (Phase 123 — the
 contract-inheritance walk traverses implemented interfaces, not just the superclass), so an interface-declared
-precondition guards the implementer's body and an interface-declared postcondition is checked against it. Honest
+precondition guards the implementer's body and an interface-declared postcondition is checked against it. An interface
+method with a body (`default`, `static`, `private`) is verified against its own contract, which groovy-contracts also
+checks at runtime from Groovy 6.0.2 (GROOVY-12843; a call to one failed before). Honest
 boundaries: each class needs its own `@TypeChecked` (it isn't inherited); a method is verified only against the
 contract it *declares* — an inherited `@Ensures` isn't re-checked against an *uncontracted* override
 (groovy-contracts still enforces it at runtime); and when a method inherits a contract from *both* a superclass

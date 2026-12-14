@@ -22891,7 +22891,8 @@ P547).
 
 Upstream, both without the verifier: an early `yield` in a switch in return position under `@Ensures` or a class
 `@Invariant` is a `GroovyBugError` (it compiled on 6.0.0), and a class `@Invariant` reading a trait's property overflows
-the stack, its getter checking the invariant again (GROOVY-12742, by bisection).
+the stack, its getter checking the invariant again (GROOVY-12742, by bisection). *Both fixed in 6.0.2 (GROOVY-12845,
+GROOVY-12844).*
 
 Landed and not yet used here: `close(Throwable)` (GROOVY-12459, Phase 313) and parallel collections on the pool in scope
 (GROOVY-12457, Phase 314).
@@ -23003,6 +23004,12 @@ anything at `Integer.MAX_VALUE`, in a loop too, where `c = c + 1` was refuted.
 (declared for `org.apache.groovy` only), and the 6.0.1 release-vote staging entries go. No case changed for it: the two
 6.0.1 changes that broke cases (GROOVY-12441, GROOVY-12741) were met above. The trait contracts GROOVY-12741 rejects were
 run on 6.0.0 in nine shapes, in dynamic, `@TypeChecked` and `@CompileStatic` code: all 27 failed, to compile or to run.
+
+Cross-checked against 6.0.1 (snapshot 17): the contract fixes hold at runtime in all three modes (a contract on an
+interface method with a body, GROOVY-12843; a contract that calls a checked method, GROOVY-12844; an early `yield`,
+GROOVY-12845), `Awaitable.all` fails fast (GROOVY-12788), and 1,160 `@CompileStatic` casts give what they gave
+(GROOVY-12876). Of 27 probes over contracted interface methods and early yields, no false claim proved; a body that calls
+the interface's own accessor (`getN()`), and an early `yield`, are skipped loudly.
 
 **Shipped tests:** group `P552 steps overflow` (G593), 29 cases: `multiply` with its bound (proves) and without
 (refuted), each operator on a local, a parameter, in a loop, a for-loop's own `i++` (its guard bounds it), 64-bit, byte

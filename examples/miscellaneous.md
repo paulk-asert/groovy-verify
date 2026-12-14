@@ -509,9 +509,9 @@ class WrapCounter implements Counter {
 ```
 
 Drop the wrap from either `inc` (`count = count + 1`) or `dec` and the invariant refutes at the boundary
-(`count == 9` / `count == 0`). These are compile-time results: on Groovy 6.0.1 groovy-contracts' own runtime check of
-an invariant that reads a trait property calls the property's getter, which checks the invariant again, and
-overflows the stack. The trait's default method is verified by recovering its pre-weave body and
+(`count == 9` / `count == 0`). These are compile-time results; groovy-contracts checks the same invariant at runtime
+from Groovy 6.0.2 (GROOVY-12844: before it, an invariant that read a trait property called the property's getter, which
+checked the invariant again, and overflowed the stack). The trait's default method is verified by recovering its pre-weave body and
 rewriting the woven field accessors back to plain field access, so it rides the same machinery as an ordinary
 method. One honest boundary remains on both axes: a method is verified only against the contract it *declares* —
 an inherited `@Ensures` isn't re-checked against an *uncontracted* override (groovy-contracts still enforces it
