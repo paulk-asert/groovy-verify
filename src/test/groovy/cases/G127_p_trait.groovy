@@ -17,7 +17,7 @@ package cases
 
 import static cases.CaseDsl.*
 
-/** 'P-trait' — 7 case(s). Split per-group from the original VerifyHarness tables; the
+/** 'P-trait' — 11 case(s). Split per-group from the original VerifyHarness tables; the
  *  shared import header and @TypeChecked wrappers (HDR, tc, …) come from {@link CaseDsl}. */
 class G127_p_trait {
 
@@ -114,6 +114,44 @@ trait Counter {
 @TypeChecked(extensions = 'verification.VerifyChecker')
 @groovy.contracts.Invariant({ 0 <= count && count <= 9 })
 class WrapCounter implements Counter { }
+"""],
+        // A contract on an abstract trait method binds the class's implementation of it.
+        [group: 'P-trait', name: 'an abstract trait method\'s @Ensures, met by the implementation', ok: true,
+         src: HDR + """
+trait Clamp {
+    @Ensures({ result >= 0 })
+    abstract int nonNeg(int x)
+}
+@TypeChecked(extensions = 'verification.VerifyChecker')
+class C implements Clamp {
+    int nonNeg(int x) { x < 0 ? 0 : x }
+}
+"""],
+        [group: 'P-trait', name: 'an abstract trait method\'s @Ensures, broken by the implementation', expect: 'Cannot prove postcondition',
+         src: HDR + """
+trait Clamp {
+    @Ensures({ result >= 1 })
+    abstract int nonNeg(int x)
+}
+@TypeChecked(extensions = 'verification.VerifyChecker')
+class C implements Clamp {
+    int nonNeg(int x) { x < 0 ? 0 : x }
+}
+"""],
+        // GROOVY-12741 (6.0.1): groovy-contracts' own rejections.
+        [group: 'P-trait', name: 'an @Invariant on the trait itself is rejected by groovy-contracts',
+         expect: '@Invariant is not supported on a trait (Counting)',
+         src: HDR + """
+@groovy.contracts.Invariant({ count >= 0 })
+trait Counting { int count }
+"""],
+        [group: 'P-trait', name: 'a contract on a trait method with a body is rejected by groovy-contracts',
+         expect: '@Ensures is not supported on a trait method with a body (Clamp.nonNeg)',
+         src: HDR + """
+trait Clamp {
+    @Ensures({ result >= 0 })
+    int nonNeg(int x) { x < 0 ? 0 : x }
+}
 """],
     ]
 }

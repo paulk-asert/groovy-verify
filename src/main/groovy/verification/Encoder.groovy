@@ -2440,8 +2440,8 @@ class Encoder implements TheoryApi {
     private void assumeIntegralRange(String name, Object v) {
         Integer bits = integralNames?.get(name)
         if (bits == null) return
-        long lo = bits == 64 ? Long.MIN_VALUE : (long) Integer.MIN_VALUE
-        long hi = bits == 64 ? Long.MAX_VALUE : (long) Integer.MAX_VALUE
+        long lo = bits == 64 ? Long.MIN_VALUE : -(1L << (bits - 1))   // Phase 552 — a byte's 8 and a short's 16 too
+        long hi = bits == 64 ? Long.MAX_VALUE : (1L << (bits - 1)) - 1
         session.assertDomainFact(session.and([session.le(session.intLit(lo), v), session.le(v, session.intLit(hi))]))   // Phase 473
     }
 
@@ -9948,8 +9948,8 @@ class Encoder implements TheoryApi {
             // Phase 346 — a local isn't in scalarTypes; its declared width is in integralNames (Phase 333, a name
             // declared both int and long dropped), so `int t = Math.abs(i)` over a local `int i` picks abs(int)
             Integer bits = t == null ? integralNames?.get(vn) : null
-            if (bits == 32) return 'int'
             if (bits == 64) return 'long'
+            if (bits != null) return 'int'   // a byte's or short's arithmetic is an int's (Phase 552)
             return null
         }
         if (e instanceof UnaryMinusExpression) return staticNumericKind(((UnaryMinusExpression) e).expression)

@@ -3057,7 +3057,8 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
         Map<String, Integer> out = new HashMap<String, Integer>()
         Set<String> conflicted = new HashSet<String>()
         Closure note = { String name, ClassNode t ->
-            Integer bits = isJvmInt(t) ? 32 : isJvmLong(t) ? 64 : null
+            Integer bits = isJvmInt(t) ? 32 : isJvmLong(t) ? 64 :
+                t?.name in ['short', 'java.lang.Short'] ? 16 : t?.name in ['byte', 'java.lang.Byte'] ? 8 : null
             if (conflicted.contains(name)) return
             if (bits == null) { if (out.remove(name) != null) conflicted.add(name); return }
             Integer prev = out.putIfAbsent(name, bits)
@@ -6557,9 +6558,10 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
                 Expression[] vw = vfWrite(e)
                 if (vw != null) {
                     Expression lhs = mapPropertySubscript(vw[0]), value = vw[1]
+                    Expression own = Encoder.isIncDec(e) ? e : value   // Phase 552 — `b++` on a byte has its width
                     if (lhs instanceof VariableExpression) {
                         String name = ((VariableExpression) lhs).name
-                        scanObligations(value, steps, out)
+                        scanObligations(own, steps, out)
                         // A bare write to a *field* or *parameter* (not a fresh local) reuses that name's entry
                         // symbol. As a plain `name == rhs` binding it would thread the self-contradictory
                         // `tail == tail + 1` onto the entry value (UNSAT → every downstream obligation discharges
@@ -6593,7 +6595,7 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
                         ((BinaryExpression) lhs).operation.type == Types.LEFT_SQUARE_BRACKET) {
                         BinaryExpression sub = (BinaryExpression) lhs
                         scanObligations(vw[0], steps, out)   // as written: `m.x`'s own, not its rewrite's
-                        scanObligations(value, steps, out)
+                        scanObligations(own, steps, out)
                         String rl = receiverListName(sub.leftExpression, receiverListsOf(currentMethod))   // Phase 504 — `b.xs[i] = v`
                         if (!(sub.leftExpression instanceof VariableExpression) && rl == null) {
                             throw new UnsupportedConstructException("an element store through '${clip(sub.leftExpression.text)}'")
@@ -8036,11 +8038,13 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
         long lo, hi
         if (isJvmInt(t))       { lo = (long) Integer.MIN_VALUE; hi = (long) Integer.MAX_VALUE }
         else if (isJvmLong(t)) { lo = Long.MIN_VALUE;           hi = Long.MAX_VALUE }
+        else if (t?.name in ['byte', 'java.lang.Byte'])   { lo = Byte.MIN_VALUE;  hi = Byte.MAX_VALUE }   // Phase 552 — `f(-130)`
+        else if (t?.name in ['short', 'java.lang.Short']) { lo = Short.MIN_VALUE; hi = Short.MAX_VALUE }
         else return
         Object v = enc.varFor(name)
         Object bound = s.and([s.le(s.intLit(lo), v), s.le(v, s.intLit(hi))])
         s.assertExpr(bound)
-        if (Reporter.EXPLAIN) s.explainNoteFact("JVM bound (${name} in ${isJvmInt(t) ? 'int' : 'long'} range)".toString(), bound)
+        if (Reporter.EXPLAIN) s.explainNoteFact("JVM bound (${name} in ${ClassHelper.getUnwrapper(t).name} range)".toString(), bound)
     }
 
     private static boolean isJvmInt(ClassNode t) {
@@ -14067,6 +14071,12 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
             // Match by operator text rather than token id: the parser assigns `%`
             // a token outside the Types.MOD constant, so text is the robust key.
             String sym = be.operation.text
+            if (Encoder.isCompoundAssign(be)) {
+                // Phase 552 — `x op= e` evaluates `x op e`, whose obligations it has (overflow, a zero divisor): the
+                // operator's text is `+=`, so it had none of its own, and `total += x` wrapped under @CheckOverflow
+                vfWrite(be)[1].visit(this)
+                return
+            }
             if (be.operation.type == Types.LOGICAL_AND || be.operation.type == Types.LOGICAL_OR) {
                 // Phase 411 — the right operand runs only when the left doesn't decide the result
                 be.leftExpression.visit(this)
@@ -14147,7 +14157,8 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
             // Phase 44 — overflow check on +, -, * (only when enabled by @CheckOverflow). The
             // assignment operator '=' shares Types.PLUS via compound assignment in some forms, so
             // the check is operator-text gated rather than type-gated for robustness.
-            if (overflowChecking && (sym == '+' || sym == '-' || sym == '*')) {
+            if (overflowChecking && (sym == '+' || sym == '-' || sym == '*') &&
+                    !neverWraps(be.leftExpression) && !neverWraps(be.rightExpression)) {
                 overflowSites.add(new OverflowSite(node: be,
                     left: be.leftExpression, right: be.rightExpression, op: sym, text: be.text))
             }
@@ -14170,11 +14181,49 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
             super.visitBinaryExpression(be)
         }
 
+        /** Phase 552 — a text or a decimal operand, whose `+` is no integer arithmetic: `s + 'x'` under @CheckOverflow was
+         *  an internal error that dropped the method's implicit checks. */
+        private static boolean neverWraps(Expression e) {
+            ClassNode inf = (ClassNode) e.getNodeMetaData(StaticTypesMarker.INFERRED_TYPE)
+            ClassHelper.getWrapper(inf != null ? inf : e.getType())?.name in ['java.lang.String', 'groovy.lang.GString',
+                'java.lang.Double', 'java.lang.Float', 'java.math.BigDecimal']
+        }
+
         /** Phase 368 — an int/long (or boxed) operand, by STC's inferred type. */
         private static boolean isIntegralTyped(Expression e) {
             ClassNode inf = (ClassNode) e.getNodeMetaData(StaticTypesMarker.INFERRED_TYPE)
             String n = (inf != null ? inf : e.getType())?.nameWithoutPackage
             n in ['int', 'Integer', 'long', 'Long', 'short', 'Short', 'byte', 'Byte']
+        }
+
+        /**
+         * Phase 552 — {@code x++} / {@code --x} on an integer is {@code x + 1} / {@code x - 1} stored back, in expression
+         * position too: it wraps as they do, and had no overflow obligation. A {@code byte}, {@code short} or
+         * {@code char} wraps at its own width (the arithmetic is an int's, the store narrows it).
+         */
+        private void stepSite(Expression e, Expression operand) {
+            if (!overflowChecking || !Encoder.isIncDec(e)) return
+            ClassNode inf = (ClassNode) operand.getNodeMetaData(StaticTypesMarker.INFERRED_TYPE)
+            String n = (inf != null ? inf : operand.getType())?.nameWithoutPackage
+            BinaryExpression v = (BinaryExpression) vfWrite(e)[1]
+            if (n in ['byte', 'Byte', 'short', 'Short', 'char', 'Character']) {
+                overflowSites.add(new OverflowSite(node: v, left: v, right: null, op: 'narrow:' + n, text: v.text))
+            } else if (n in ['int', 'Integer', 'long', 'Long']) {
+                overflowSites.add(new OverflowSite(node: v, left: v.leftExpression, right: v.rightExpression,
+                    op: v.operation.type == Types.PLUS ? '+' : '-', text: v.text))
+            }
+        }
+
+        @Override
+        void visitPostfixExpression(PostfixExpression pe) {
+            stepSite(pe, pe.expression)
+            super.visitPostfixExpression(pe)
+        }
+
+        @Override
+        void visitPrefixExpression(PrefixExpression pe) {
+            stepSite(pe, pe.expression)
+            super.visitPrefixExpression(pe)
         }
 
         @Override

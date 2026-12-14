@@ -21,7 +21,7 @@ own build. For *what* it proves and *why*, see [README.md](README.md).
 
 ## Building & testing
 
-Built using JDK 25 against `org.apache.groovy:6.0.1` (from its release-vote staging repository until it is on Maven Central); the published
+Built using JDK 25 against `org.apache.groovy:6.0.2-SNAPSHOT`, from the ASF snapshot repository (Groovy only; everything else is from Maven Central); the published
 artifact targets **Java 17 bytecode** (Groovy 6's own floor), so consumers need JDK 17+, not 25 — the
 17 floor is held honest by a from-jar consumer smoke compile on a real JDK 17, since groovyc has no
 `--release`-style API fencing to catch a stray newer-JDK call at build time. That smoke is CI-enforced
@@ -30,14 +30,11 @@ on every push: the `consumer-smoke` job publishes to mavenLocal and builds the s
 broken one must refute, and its trusted `@ThrowsIf` must surface through `VERIFY_TRUST` exactly as TOOLING.md
 tells consumers to wire it: printed under `-PverifyTrust=report`, a compile error at the `@ThrowsIf` line under
 `deny` (run it by hand with `./gradlew -p ci/consumer-smoke compileGroovy`; the
-must-refute half is `compileBadGroovy`, which is expected to fail). The snapshot-tracking
-period is over: the upstream `@ThrowsIf` exceptional contracts (GROOVY-12135), the `@Requires`
+must-refute half is `compileBadGroovy`, which is expected to fail). The upstream `@ThrowsIf` exceptional contracts (GROOVY-12135), the `@Requires`
 `woven`/`direct` members (GROOVY-12136) and the groovy-contracts loop-annotation fixes
-(GROOVY-12128/12129/12130) — the reasons the build rode 6.0.0-SNAPSHOT, and what cleared eleven
-catalogued rung divergences — are all in the beta-1 release. To ride upstream changes ahead of the
-next release, set `groovyVersion` in `gradle.properties` to `6.0.0-SNAPSHOT` and un-comment the ASF
-snapshot repo in `build.gradle` (and `examples-dsl/build.gradle`); if a freshly-published snapshot looks
-stale, `--refresh-dependencies`.
+(GROOVY-12128/12129/12130) have been in every release since 6.0.0-beta-1. To build against a release, set
+`groovyVersion` in `gradle.properties` (or pass `-PgroovyVersion=6.0.1`); if a freshly-published snapshot looks stale,
+`--refresh-dependencies`.
 
 Groovy compilation runs in a **forked JVM with a 2g ceiling** (`build.gradle`, `tasks.withType(GroovyCompile)`).
 Gradle's in-worker default (~512m) was enough for this source set on 6.0.0-beta-3 but not on a 6.0.0 snapshot,

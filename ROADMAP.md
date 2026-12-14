@@ -6855,8 +6855,10 @@ Things deliberately not pursued, because they don't pay back:
   verified along the `extends` axis (conjoined class `@Invariant`s up the superclass chain; `super.m(…)` assumes
   the parent's `@Ensures` / discharges its `@Requires`; group `P-inheritance`), an override that redeclares its
   contract is proved a **behavioral subtype** (Phase 120, LSP), and **traits** work along the `implements` axis:
-  a trait `@Invariant` is enforced on implementers (Phase 121) and a trait's contracted *default methods* are
-  verified by recovering their pre-weave snapshot and rewriting the woven field accessors (Phase 122). The one
+  a class's `@Invariant` over a trait's state is enforced on its own methods (Phase 121) and on the trait's *default
+  methods*, by recovering their pre-weave snapshot and rewriting the woven field accessors (Phase 122). A
+  groovy-contracts contract on the trait itself is rejected since 6.0.1 (GROOVY-12741); the String-valued
+  `@verification.Ensures` on a default method isn't. The one
   open slice: an **uncontracted** override is not re-verified against the inherited contract — the verifier
   checks a method only against the clause it declares; groovy-contracts still enforces the inherited one at
   runtime. (A behavioral-subtyping check across the *trait*/`implements` axis, not just `extends`, is the natural
@@ -22976,6 +22978,40 @@ refuted postcondition (shown) and no call built from the record; and the blog's 
 Mutation-checked: 7 of 7 killed — the component not shown by the Encoder (5), the alias not read back (5), the key not
 displayed (6), no String property in the call (5), no explicit null (1), null always written (1), no empty string (1). A guard on a record
 component's null flag survived (no model gives a null component text) and was removed.
+
+## Phase 552 — `++`, `--` and compound assignments under `@CheckOverflow`  *(shipped — soundness)*
+
+Found reading PAL C# (Microsoft Research's verifier for C#, over F* and Pulse), whose introductory example multiplies by
+repeated addition, `total += x; i++`. Ported with `@CheckOverflow` and without its `x * y <= Integer.MAX_VALUE` bound it
+verified, and `multiply(65536, 65536)` returns 0. The collector gave an overflow obligation to `+`, `-` and `*` by the
+operator's text, which for `total += x` is `+=`, and none to `++` / `--`. A parameter's, a field's or an array element's
+step was checked where the value-flow pass reads it as its long form; a re-assigned local's goes to the region pass,
+which reads it as written. So `c++`, `c--`, `c += x`, `c -= x`, `c *= x` and `c <<= k` on a local proved
+anything at `Integer.MAX_VALUE`, in a loop too, where `c = c + 1` was refuted.
+
+- **A compound assignment has its long form's obligations**, every one the collector makes: `c %= d` on a re-assigned
+  local now needs `d` non-zero as well.
+- **`++` and `--` overflow**, in statement and expression position, on an `int` or `long` (or boxed) at its width, and on
+  a `byte`, `short` or `char` at its own: the arithmetic is an int's and the store narrows it (measured: a `byte` 127
+  steps to -128, a `char` `\uffff` to 0, boxed ones too).
+- **A `byte` or `short` value is in its range** as an int's and a long's are (Phases 44c, 333): without it `c++` under
+  `b < 127` "failed on" `f(-130)`, which no byte is.
+- **A text or decimal `+` is no integer arithmetic:** `s + 'x'` in a `@CheckOverflow` method was an internal error that
+  dropped the method's implicit checks; it and a `double` / `BigDecimal` operation owe no overflow.
+
+**Groovy 6.0.2-SNAPSHOT.** `gradle.properties` moves from 6.0.1 to the 6.0.2 snapshot, from the ASF snapshot repository
+(declared for `org.apache.groovy` only), and the 6.0.1 release-vote staging entries go. No case changed for it: the two
+6.0.1 changes that broke cases (GROOVY-12441, GROOVY-12741) were met above. The trait contracts GROOVY-12741 rejects were
+run on 6.0.0 in nine shapes, in dynamic, `@TypeChecked` and `@CompileStatic` code: all 27 failed, to compile or to run.
+
+**Shipped tests:** group `P552 steps overflow` (G593), 29 cases: `multiply` with its bound (proves) and without
+(refuted), each operator on a local, a parameter, in a loop, a for-loop's own `i++` (its guard bounds it), 64-bit, byte
+and short, a byte field and element, strings and doubles, and no obligation without `@CheckOverflow`.
+`EncoderAuditTest` gains ten probes that step or compound-assign. `P-trait` gains four cases (11): an abstract trait
+method's `@Ensures`, met and broken by the implementation, and the two rejections.
+
+Recorded, not fixed: `&`, `|`, `^`, `>>>` and a large shift on a `long` are encoded at 32 bits (`x & 4294967296L` proves
+0), and mutual recursion without a decreasing measure is accepted in silence, where direct recursion is refused.
 
 ## Perf ceilings re-based (after Phase 542)
 
