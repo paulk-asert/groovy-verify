@@ -48,7 +48,7 @@ plugins {
 // is the Maven Central namespace, verified via GitHub (a one-off verification repo under the paulk-asert
 // account) rather than DNS. The version is a placeholder until the first release.
 group = 'io.github.paulk-asert'
-version = '0.1.0'
+version = '0.1.0-SNAPSHOT'
 
 // Apache RAT: don't license-check generated output, IDE/agent metadata, or the wrapper. The plugin walks its
 // own Gradle file tree, so .gitignore is not consulted — ignored local dirs need listing here too.
