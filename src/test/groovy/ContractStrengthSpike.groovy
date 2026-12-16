@@ -37,12 +37,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * SPIKE (not for commit): contract strength measured by mutation, after Bartocci et al., "Property-Based Mutation
- * Testing" (2023). Each method with an @Ensures in a verified case is mutated one operator at a time; the mutant is
- * re-verified. A refuted mutant is KILLED by the contract. A mutant that still proves SURVIVES; it is then run beside
- * the original on an input grid: a differing output means the contract is too weak to tell them apart (a WEAK spot,
- * with the input that shows it); no difference on the grid means the mutant is POSSIBLY EQUIVALENT.
- * Run: SPIKE_OUT=/path/report.txt ./gradlew --no-daemon :test --tests ContractStrengthSpike
+ * SPIKE (Phase 553; a harness, not a gate: skipped unless SPIKE_OUT is set): contract strength measured by
+ * mutation, after Bartocci et al., "Property-Based Mutation Testing" (2023). Each method with an @Ensures in a
+ * verified case is mutated one operator at a time; the mutant is re-verified. A refuted mutant is KILLED by the
+ * contract. A mutant that still proves SURVIVES; it is then run beside the original on an input grid: a differing
+ * output means the contract is too weak to tell them apart (a WEAK spot, with the input that shows it); no difference
+ * on the grid means the mutant is POSSIBLY EQUIVALENT (unreliable: the grid isn't type-faithful, see Phase 553).
+ * Run: SPIKE_GROUPS='LemmaScript port;Dafny port' SPIKE_OUT=/path/report.txt \
+ *      ./gradlew --no-daemon :test --tests ContractStrengthSpike
  */
 class ContractStrengthSpike {
 
