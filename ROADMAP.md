@@ -23057,11 +23057,49 @@ The faithful ports stay as they are; each strengthened one sits beside it, and t
 Recorded, not fixed:
 
 - The **recursive `pruneWindow`** doesn't prove with the completeness postcondition: it is refuted, and the failing call
-  it shows passes (a tenet violation, Phase 547's kind).
+  it shows passes (a tenet violation, Phase 547's kind). *The call is withheld since Phase 554; the proof is still open.*
 - **Grid equivalence is unreliable:** `filter_by_prefix` was fed Integer lists for its `List<String>`, both threw, and
   the mutant read as equivalent. Grids must follow the declared types (BUILD.md's seeding lesson again), and
   equivalence is better posed to the solver than sampled.
 - The spike is a harness, not a gate: whether it runs over the whole corpus, or in CI, is undecided.
+
+## Phase 554 — false failing calls on lists  *(shipped — diagnostics: a tenet violation)*
+
+Phase 553's strengthened ports showed two `fails on:` lines naming calls that don't fail.
+
+- **A long list's elements were never read from the model.** The model is read for a sequence's elements only up to a
+  length, and that length was 16. The strengthened `get_positive` with its 1s dropped is refuted along a run whose
+  `xs[0]` is 1, but the solver chose 40 elements, so none were read, and the call filled them in as nulls:
+  `getPositive([null, null, …])`, under a precondition that no element is null. Elements are now read up to 1,000, the
+  longest a failing call renders (`Z3Backend.MODEL_ELEMENT_LIMIT`, matching `MAX_REPRO_SIZE`), and the call is
+  `getPositive([1, 2, 2, …, 25])`, a run that fails. An `int[]` of 20 had the same fault in its other form: it rendered
+  `new int[20]`, which passes `assert a[3] != 5`.
+- **A list or array a call returns was never an unknown.** Phase 548 taints a scalar call result its contract doesn't
+  pin. A list or array result (`List<Integer> rest = pruneWindow(log.drop(1), now, w)`, bound through the result slot)
+  was missed, so the model's pick for it read as a run's: the recursive `pruneWindow` with completeness refuted with
+  `fails on: pruneWindow([-2147475928, -2147475927], 0, 2147475928)`, which passes, its `rest` 450 elements long. The
+  slot's contents, element nullity, size and nullity are now tainted the same way. The size isn't tainted where a
+  top-level conjunct pins it (`result.size() == e`, `result.length == e`), nor the nullity where one says
+  `result != null`. Phase 473's dependence test then decides, so a failure that doesn't read the result keeps its call.
+  Two changes make that test fit: the callee's contract is asserted as a domain fact, as Phase 548 does for a scalar,
+  and so is a fresh array's `length >= 0` (`Encoder.freshArray`). Without the second, that fact alone made every failure
+  read the result.
+- The rule runs before Phase 472's in `shown()`: 472's key match took the slot's size oracle for a scalar call's handle
+  and failed on its name (an internal "Range [0, -1) out of bounds").
+
+The full corpus passes unchanged (5091/5091): no failing call elsewhere is withheld.
+
+**Shipped tests:** group `P554 list failing calls` (G594), 9 cases: a list and an array of 20 whose call shows the element
+the failure needs; the strengthened `get_positive` dropping its 1s, failing on a run with a 1; an array whose length the
+contract only bounds, and a list whose elements it leaves open (both withheld, the note pinned); a failure that doesn't
+read a returned array or list (both keep `fails on: run(0)`); an array whose length the contract pins (keeps
+`fails on: run()`); and the recursive `pruneWindow` with completeness (withheld).
+
+Mutation-checked: 5 of 5 killed. The element limit back at 16 (3); no list taint (3); nothing taken as pinned (2); the
+contract a plain assertion (1); `freshArray`'s `length >= 0` a plain assertion (2).
+
+Open: the recursive `pruneWindow`'s completeness still doesn't prove (the inductive step through `drop(1)` and
+`contains`), and a failing call over a long list is as long as the solver makes it (no shrinking).
 
 ## Perf ceilings re-based (after Phase 542)
 

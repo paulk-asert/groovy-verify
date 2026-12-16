@@ -42,6 +42,10 @@ interface SmtSession extends AutoCloseable {
      *  pins (`var:` + the havoc symbol's name, `base:` + a caller array's name). Copied onto each check's result. */
     Set<String> witnessTaints()
 
+    /** Phase 554 — the name of {@code term} when it is an uninterpreted constant (a list's size, contents or nullity
+     *  oracle), the name Phase 473's dependence test matches a taint against; null for any other term. */
+    String constName(Object term)
+
     /** Declare an integer variable; returns a backend-specific handle. */
     Object intVar(String name)
 

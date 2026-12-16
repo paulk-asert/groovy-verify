@@ -1480,7 +1480,8 @@ class Encoder implements TheoryApi {
         arrEnv.put(name, sorts[0] == session.intSort() && sorts[1] == session.intSort() ? session.arrayVar(an) :
             session.arrayVarOfSort(an, sorts[0], sorts[1]))
         Object size = session.intVar(name + '#size#ra' + n)
-        session.assertExpr(session.ge(size, session.intLit(0L)))
+        // Phase 554 — a domain fact: true of every array, so a failure doesn't rest on a call's unpinned result through it
+        session.assertDomainFact(session.ge(size, session.intLit(0L)))
         sizeEnv.put(name + '.size', size)
         nullEnv.put(name, session.boolVar(name + '?null#ra' + n))
         freshElementNullity(name)   // Phase 445

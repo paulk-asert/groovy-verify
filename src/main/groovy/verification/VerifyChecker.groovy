@@ -3457,6 +3457,19 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
                 if (!r.notes.contains(note)) r.notes.add(note)
             }
         }
+        // Phase 554 — a list or array result the failure reads that its callee's contract allows but doesn't pin (before
+        // Phase 472's rule, whose key match would take its oracle for a scalar call's handle)
+        if (r.failingCall != null && callNote == null && r.taints) {
+            String lt = r.taints.find { String t ->
+                t.startsWith('calleeList:') && t.substring('calleeList:'.length(), t.lastIndexOf('|')).split(',')
+                    .any { String n -> r.taints.contains('unknown:' + n) }
+            }
+            if (lt != null) {
+                r.failingCall = null
+                String note = String.format(CONTRACT_VALUE_NOTE, lt.substring(lt.lastIndexOf('|') + 1))
+                if (!r.notes.contains(note)) r.notes.add(note)
+            }
+        }
         // Phase 472 — a check whose path dropped a condition it can't evaluate, or whose model picked a helper's value no
         // run is known to produce: its failing call may never fail (Phase 471's call-site rule, for every obligation)
         if (r.failingCall != null && callNote == null && r.taints) {
@@ -9592,6 +9605,48 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
 
     /** Phase 548 — an @Ensures with a top-level conjunct {@code result == e} (either way round), {@code e} not reading
      *  {@code result}: the call's value is then the one a run gets. */
+    /** Phase 554 — what a contract's top-level conjuncts pin of a list or array result: {@code size} for
+     *  {@code result.size() == e} or {@code result.length == e}, {@code null} for {@code result != null} (e not
+     *  mentioning the result). */
+    private static Set<String> pinnedListParts(Expression ens) {
+        Set<String> out = new HashSet<String>()
+        if (ens == null) return out
+        if (ens instanceof BinaryExpression && ((BinaryExpression) ens).operation.type == Types.LOGICAL_AND) {
+            out.addAll(pinnedListParts(((BinaryExpression) ens).leftExpression))
+            out.addAll(pinnedListParts(((BinaryExpression) ens).rightExpression))
+            return out
+        }
+        if (!(ens instanceof BinaryExpression)) return out
+        BinaryExpression be = (BinaryExpression) ens
+        Set<String> res = ['result'] as Set<String>
+        for (int side = 0; side < 2; side++) {
+            Expression one = side == 0 ? be.leftExpression : be.rightExpression
+            Expression other = side == 0 ? be.rightExpression : be.leftExpression
+            if (mentionedName(other, res) != null) continue
+            if (be.operation.type == Types.COMPARE_EQUAL && isResultMeasure(one)) out.add('size')
+            if (be.operation.type == Types.COMPARE_NOT_EQUAL && one instanceof VariableExpression &&
+                    ((VariableExpression) one).name == 'result' && other instanceof ConstantExpression &&
+                    ((ConstantExpression) other).isNullExpression()) out.add('null')
+        }
+        out
+    }
+
+    /** Phase 554 — {@code result.size()} or {@code result.length}. */
+    private static boolean isResultMeasure(Expression e) {
+        if (e instanceof MethodCallExpression) {
+            MethodCallExpression m = (MethodCallExpression) e
+            return m.methodAsString == 'size' && m.objectExpression instanceof VariableExpression &&
+                ((VariableExpression) m.objectExpression).name == 'result' &&
+                (!(m.arguments instanceof ArgumentListExpression) || ((ArgumentListExpression) m.arguments).expressions.isEmpty())
+        }
+        if (e instanceof PropertyExpression) {
+            PropertyExpression pe = (PropertyExpression) e
+            return pe.propertyAsString == 'length' && pe.objectExpression instanceof VariableExpression &&
+                ((VariableExpression) pe.objectExpression).name == 'result'
+        }
+        false
+    }
+
     private static boolean pinsResult(Expression ens) {
         if (ens == null) return false
         if (ens instanceof BinaryExpression && ((BinaryExpression) ens).operation.type == Types.LOGICAL_AND) {
@@ -24466,8 +24521,27 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
         if (ensuresAst != null && post == null) return false   // @Ensures outside the fragment → skip
         boolean fromRegistry = callee.getNodeMetaData(SpecRegistry.SPEC_KEY) != null
         String calleeLabel = "${callee.declaringClass?.name ?: '?'}#${callee.name}".toString()
+        // Phase 554 — Phase 548 for a list or array result (`List<Integer> rest = pruneWindow(log.drop(1), now, w)`): its
+        // size, contents and nullity are what the contract allows, not a run's, wherever the contract doesn't pin them.
+        // They were never tainted (548 tainted only a scalar handle), so a recursive pruneWindow whose completeness the
+        // verifier can't follow through `drop(1)` refuted with a call that passes, its `rest` 450 elements long.
+        boolean listTaint = false
+        if (resultTupleName != null && post != null && !pinsResult(ensuresAst)) {
+            Set<String> pinned = pinnedListParts(ensuresAst)
+            List<Object> parts = new ArrayList<Object>()
+            parts.add(enc.peekArray(resultTupleName))
+            parts.add(enc.peekArray(resultTupleName + '$nullElem'))
+            if (!pinned.contains('size')) parts.add(enc.peekSize(resultTupleName + '.size'))
+            if (!pinned.contains('null')) parts.add(enc.peekNullity(resultTupleName))
+            List<String> names = parts.findResults { Object t -> t == null ? null : s.constName(t) }.unique() as List<String>
+            if (!names.isEmpty()) {
+                names.each { String n -> s.witnessTaints().add('unknown:' + n) }
+                s.witnessTaints().add('calleeList:' + names.join(',') + '|' + callee.name)
+                listTaint = true
+            }
+        }
         if (post != null) {
-            if (valueTaint != null) s.assertDomainFact(post)   // Phase 548 — true of any run of the callee: no dependence
+            if (valueTaint != null || listTaint) s.assertDomainFact(post)   // Phase 548 — true of any run of the callee: no dependence
             else s.assertExpr(post)
             // Phase 231 — VERIFY_EXPLAIN heritage: a proof leaning on a spec's ensures should SAY so,
             // with trusted provenance front and centre (the per-proof twin of the trusted ledger).

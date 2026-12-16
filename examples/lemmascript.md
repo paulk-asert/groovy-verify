@@ -219,8 +219,9 @@ static List<Integer> pruneWindow(List<Integer> log, int now, int w) {
 ```
 
 A window one tick too narrow (`log[i] > now - w + 1`), which LemmaScript's postconditions accept, is now refuted
-with a failing call. The recursive version doesn't prove with the extra postcondition yet: the verifier refutes
-it, and the failing call it shows actually passes.
+with a failing call. The recursive version doesn't prove with the extra postcondition yet: the verifier can't
+carry completeness through `log.drop(1)`. It says so without a failing call, since the failure rests on what the
+recursive call returns, which it knows only from the contract.
 
 ### Splitting money
 

@@ -132,6 +132,10 @@ class Z3Session implements SmtSession {
     private final Set<String> taints = new LinkedHashSet<String>()   // Phase 406 (Phase 412: in the order added)
     @Override Set<String> witnessTaints() { taints }
 
+    @Override String constName(Object term) {
+        term instanceof Expr && ((Expr) term).isConst() ? ((Expr) term).getFuncDecl().getName().toString() : null
+    }
+
     private final Context ctx
     private final Solver solver
     private Model lastModel    // Phase 126 — retained after a SAT check so callers can eval extra terms (array elements)
@@ -2142,6 +2146,12 @@ class Z3Session implements SmtSession {
         }
     }
 
+    /** The longest sequence whose elements a model is read for: the longest a failing call renders (VerifyChecker's
+     *  MAX_REPRO_SIZE). Phase 554 — it was 16, so a longer one's elements were never read, and the call filled them
+     *  in: `getPositive([null, null, …])` (40 of them) for a run that fails on `xs[0] == 1`, under a precondition
+     *  that no element is null. */
+    static final long MODEL_ELEMENT_LIMIT = 1000L
+
     /** SATISFIABLE: extract counterexample for variables we declared, from {@code m}. */
     private CheckResult refutationFromModel(Model m) {
         lastModel = m    // Phase 126 — retain for post-check element evaluation (evalDisplay)
@@ -2178,7 +2188,7 @@ class Z3Session implements SmtSession {
             if (szL == null && name.endsWith('$nullElem')) szL = ce.get(name.substring(0, name.length() - '$nullElem'.length()) + '.size')
             if (szL == null) return
             long sz = szL
-            if (sz <= 0L || sz > 16L) return          // cap enumeration; huge/zero sizes stay size-filled
+            if (sz <= 0L || sz > MODEL_ELEMENT_LIMIT) return   // cap enumeration; huge/zero sizes stay size-filled
             for (int k = 0; k < sz; k++) {
                 Expr ev = m.evaluate((Expr) select(arr, ctx.mkInt(k)), false)
                 if (ev instanceof IntNum) ce[name + '[' + k + ']'] = clampInt64((IntNum) ev)
@@ -2251,7 +2261,7 @@ class Z3Session implements SmtSession {
             if (cachedStringSort == null || srt.getDomain() != ctx.getIntSort() || srt.getRange() != cachedStringSort) return
             String name = key.substring(0, key.indexOf(':'))
             Long szL = ce.get(name + '.size')
-            if (szL == null || szL <= 0L || szL > 16L) return
+            if (szL == null || szL <= 0L || szL > MODEL_ELEMENT_LIMIT) return
             for (int k = 0; k < szL; k++) {
                 Expr ev = m.evaluate((Expr) select(arr, ctx.mkInt(k)), false)
                 if (ev != null && ev.isString()) sce[name + '[' + k + ']'] = cleanZ3String(ev.getString())
