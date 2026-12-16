@@ -192,6 +192,36 @@ static List<Integer> pruneWindow(List<Integer> log, int now, int w) {
 from the source. That's what these claims need. It isn't modelled to keep *every* passing element, or to keep
 their order, so a claim that depends on either doesn't prove.
 
+LemmaScript's two postconditions say what the result may hold, never what it must keep: `return []` meets both.
+Changing one operator in the recursive version and re-verifying found that it still proves with `log.drop(2)`,
+which skips a request. Adding completeness, that every request inside the window is kept, closes the gap, and the
+loop proves with it:
+
+<!-- doclint:case lemmascript-port/prunewindow-strengthened-every-in-window-request-is-kept -->
+```groovy
+@Requires({ log != null && log.every { int t -> t <= now } })
+@Ensures({ result.size() <= log.size() })
+@Ensures({ result.every { int t -> now - w < t && t <= now } })
+@Ensures({ log.every { int t -> t <= now - w || result.contains(t) } })
+static List<Integer> pruneWindow(List<Integer> log, int now, int w) {
+    List<Integer> out = []
+    int i = 0
+    @Invariant({ 0 <= i && i <= log.size() && out.size() <= i })
+    @Invariant({ out.every { int t -> now - w < t && t <= now } })
+    @Invariant({ (0..<i).every { int j -> log[j] <= now - w || out.contains(log[j]) } })
+    @Decreases({ log.size() - i })
+    while (i < log.size()) {
+        if (log[i] > now - w) out.add(log[i])
+        i = i + 1
+    }
+    return out
+}
+```
+
+A window one tick too narrow (`log[i] > now - w + 1`), which LemmaScript's postconditions accept, is now refuted
+with a failing call. The recursive version doesn't prove with the extra postcondition yet: the verifier refutes
+it, and the failing call it shows actually passes.
+
 ### Splitting money
 
 The front page's second story is an agent's first attempt at splitting a total across weights: it floors each
@@ -262,6 +292,11 @@ The first attempt, which stops after flooring, doesn't prove. It isn't refuted e
 "could not decide", since a counterexample would have to satisfy the recursive sum axioms and the solver can't
 build one. That's the same outcome as LemmaScript's, which rejects the attempt rather than printing
 `[3, 3, 3]`.
+
+The postcondition is LemmaScript's, and it only says that no money is lost. It doesn't say the split is fair:
+handing the whole leftover to the first share (`k = k + 0`) still proves, and `allocate(9, [1, 2, 2, 5])` then
+returns `[3, 1, 1, 4]` rather than `[1, 2, 2, 4]`. The natural strengthening is a bound on each share, its floor or
+one more, but that puts the nonlinear `total * weights[j]` inside a quantifier, and the solver times out on it.
 
 ## From the examples folder
 

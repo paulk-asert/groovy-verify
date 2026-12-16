@@ -94,6 +94,12 @@ alternative) wouldn't. (Per Leino's own note, the
 `a[k] >= 0` precondition isn't actually needed for the postcondition — it's kept here only to stay
 faithful to the source.)
 
+VSComp's postcondition is weak in one corner: for an empty array `sum ≤ 0 · max` holds whatever `sum` and `max`
+start at, so starting `sum` at −1 or `max` at 1 still proves. Beside the faithful port, the corpus has a
+strengthened version that pins both: `result.sum == a.sum()`, every element is at most `result.max`, and
+`result.max` is an element, or 0 for an empty array. With it, starting `max` at 1 is refuted with
+`fails on: sumMax(new int[0], 0)`.
+
 ### Find — linear search, "not present ⟹ ∀ `a[k] ≠ key`"
 
 The Dafny tutorial's linear search returns an index, or `−1` with a *universal* witness that the
@@ -141,6 +147,10 @@ carries the "no earlier element matched" universal to the `return −1` path; an
 extends `(0..<i)` to `(0..<i + 1)` in a single quantifier instantiation, because the loop just
 checked `a[i] != key` — no transitivity required. A spec claiming the found index holds a
 *different* key (`a[result] != key`) correctly refutes.
+
+The tutorial leaves one thing open: a miss only has to return something negative, so `return −2` proves too, here
+and in the binary search below. A caller that tests `== −1` needs `@Ensures({ result >= -1 })`. The corpus's
+strengthened Find adds it, and `return −2` is then refuted.
 
 ### BinarySearch — the iconic example
 

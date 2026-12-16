@@ -125,6 +125,54 @@ class G077_humaneval_port {
                         }
                     }''')],
 
+        // ---------- HumanEval port — get_positive (Verus 030, complete spec) ----------
+        // Both specs above say what the result may hold; neither says a positive must be kept, so a contract-strength
+        // probe (mutate the body, re-verify) found `x > 1` still proving under the stronger one. Completeness closes it.
+        [group: 'HumanEval port', name: 'get_positive (Verus 030, complete): every positive is kept', ok: true,
+         src: tc('''class C {
+                        @Requires({ xs != null && xs.every { it != null } })
+                        @Ensures({ result.every { int x -> x > 0 } })
+                        @Ensures({ xs.every { int x -> x <= 0 || result.contains(x) } })
+                        static List<Integer> getPositive(List<Integer> xs) {
+                            List<Integer> positive = []
+                            int i = 0
+                            @Invariant({ positive != null && 0 <= i && i <= xs.size() })
+                            @Invariant({ positive.every { int x -> x > 0 } })
+                            @Invariant({ (0..<i).every { int j -> xs[j] <= 0 || positive.contains(xs[j]) } })
+                            @Decreases({ xs.size() - i })
+                            while (i < xs.size()) {
+                                int x = xs[i]
+                                if (x > 0) {
+                                    positive.add(x)
+                                }
+                                i = i + 1
+                            }
+                            return positive
+                        }
+                    }''')],
+        [group: 'HumanEval port', name: 'get_positive (Verus 030, complete) refutes dropping the 1s', expect: 'Cannot prove loop invariant is preserved by the loop body in getPositive',
+         src: tc('''class C {
+                        @Requires({ xs != null && xs.every { it != null } })
+                        @Ensures({ result.every { int x -> x > 0 } })
+                        @Ensures({ xs.every { int x -> x <= 0 || result.contains(x) } })
+                        static List<Integer> getPositive(List<Integer> xs) {
+                            List<Integer> positive = []
+                            int i = 0
+                            @Invariant({ positive != null && 0 <= i && i <= xs.size() })
+                            @Invariant({ positive.every { int x -> x > 0 } })
+                            @Invariant({ (0..<i).every { int j -> xs[j] <= 0 || positive.contains(xs[j]) } })
+                            @Decreases({ xs.size() - i })
+                            while (i < xs.size()) {
+                                int x = xs[i]
+                                if (x > 1) {
+                                    positive.add(x)
+                                }
+                                i = i + 1
+                            }
+                            return positive
+                        }
+                    }''')],
+
         // ---------- HumanEval port — filter_by_prefix (Verus 029, stronger spec) ----------
         // The Verus original's postcondition is {@code forall i. strings.contains(result[i])
         // && result[i].starts_with(prefix)}. Phase 47 native string theory + Phase 46d in-loop

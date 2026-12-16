@@ -23020,6 +23020,49 @@ method's `@Ensures`, met and broken by the implementation, and the two rejection
 Recorded, not fixed: `&`, `|`, `^`, `>>>` and a large shift on a `long` are encoded at 32 bits (`x & 4294967296L` proves
 0), and mutual recursion without a decreasing measure is accepted in silence, where direct recursion is refused.
 
+## Phase 553 — how strong is a proved contract?  *(spike — contract strength; four ports strengthened)*
+
+A proof says the body meets its contract, not that the contract says enough. After Bartocci et al., "Property-Based
+Mutation Testing" (2023), a spike measured that by mutation: `ContractStrengthSpike` (in `src/test/groovy`, skipped
+unless `SPIKE_OUT` is set) takes each method with an `@Ensures` in a verified case, mutates its body one operator at a
+time (a comparison or arithmetic operator swapped, a constant ±1, an `if` negated) and re-verifies. A refuted mutant is
+killed by the contract. One that still proves survives, and is run beside the original on a small input grid: a
+differing output is a contract too weak to tell them apart, with the input that shows it.
+
+Run over the LemmaScript, Dafny, HumanEval and OpenJML ports (26 cases, about 6.5 minutes): 281 mutants, 239 killed,
+17 undecided (solver timeouts, mostly `allocate`; two mutants skipped on an internal "Cannot cast"), 15 surviving with a
+differing output, 8 with none on the grid. **No mutant proved and then failed at runtime.** Most survivors are choices
+the spec leaves open (which index a search returns, how ties go); five are weak contracts:
+
+- **`pruneWindow`** (LemmaScript): the postconditions say what the result may hold, never what it must keep, so
+  `return []` meets them, and the recursive form proves with `log.drop(2)`. Strengthened: every in-window request is
+  kept. The loop form proves with it, and a window one tick too narrow is refuted with a failing call.
+- **`get_positive`** (HumanEval, Verus 030): the same gap; `x > 1` proved under the stronger spec. Strengthened the same
+  way, `x > 1` is refuted.
+- **SumMax** (VSComp): for an empty array `sum ≤ 0 · max` holds whatever the two start at. Strengthened: `sum` is
+  `a.sum()`, `max` bounds every element and is one (0 for an empty array); `max = 1` is refuted with
+  `fails on: sumMax(new int[0], 0)`.
+- **Find / BinarySearch** (Dafny tutorial): a miss only has to be negative, so `return -2` proves. Find gains
+  `result >= -1`, and `-2` is refuted. BinarySearch is documented, not changed.
+- **`allocate`** (LemmaScript): only `sum == total`; the whole leftover to the first share proves, and
+  `allocate(9, [1, 2, 2, 5])` gives `[3, 1, 1, 4]`. The natural bound (each share its floor or one more) puts
+  `total * weights[j]` inside a quantifier and the solver times out. Documented, not strengthened.
+
+The faithful ports stay as they are; each strengthened one sits beside it, and the docs (`examples/lemmascript.md`,
+`dafny.md`, `humaneval.md`) say what the original leaves open.
+
+**Shipped tests:** six cases, a proving strengthened version and a refuted mutant for each of `pruneWindow` (G354),
+`get_positive` (G077), SumMax and Find (G201). One new doclint-linked listing (`pruneWindow`, strengthened).
+
+Recorded, not fixed:
+
+- The **recursive `pruneWindow`** doesn't prove with the completeness postcondition: it is refuted, and the failing call
+  it shows passes (a tenet violation, Phase 547's kind).
+- **Grid equivalence is unreliable:** `filter_by_prefix` was fed Integer lists for its `List<String>`, both threw, and
+  the mutant read as equivalent. Grids must follow the declared types (BUILD.md's seeding lesson again), and
+  equivalence is better posed to the solver than sampled.
+- The spike is a harness, not a gate: whether it runs over the whole corpus, or in CI, is undecided.
+
 ## Perf ceilings re-based (after Phase 542)
 
 The JUnit `test` run (the only place `PerfBudget` is asserted) passed at Phase 542 at 20,961 solver checks / 13,171

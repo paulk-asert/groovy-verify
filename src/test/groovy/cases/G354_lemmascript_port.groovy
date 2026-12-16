@@ -306,6 +306,50 @@ class G354_lemmascript_port {
                             return out
                         }
                     }''')],
+        // pruneWindow strengthened (not in LemmaScript): its two postconditions say what the result may hold, never
+        // what it must keep, so `return []` meets them. A contract-strength probe (mutate the body, re-verify) found
+        // the recursive form proving with `log.drop(2)`. Completeness, every in-window request kept, closes that.
+        [group: 'LemmaScript port', name: 'pruneWindow, strengthened: every in-window request is kept', ok: true,
+         src: tc('''class C {
+                        @Requires({ log != null && log.every { int t -> t <= now } })
+                        @Ensures({ result.size() <= log.size() })
+                        @Ensures({ result.every { int t -> now - w < t && t <= now } })
+                        @Ensures({ log.every { int t -> t <= now - w || result.contains(t) } })
+                        static List<Integer> pruneWindow(List<Integer> log, int now, int w) {
+                            List<Integer> out = []
+                            int i = 0
+                            @Invariant({ 0 <= i && i <= log.size() && out.size() <= i })
+                            @Invariant({ out.every { int t -> now - w < t && t <= now } })
+                            @Invariant({ (0..<i).every { int j -> log[j] <= now - w || out.contains(log[j]) } })
+                            @Decreases({ log.size() - i })
+                            while (i < log.size()) {
+                                if (log[i] > now - w) out.add(log[i])
+                                i = i + 1
+                            }
+                            return out
+                        }
+                    }''')],
+        // … and a window one tick too narrow, which LemmaScript's postconditions accept, now refutes.
+        [group: 'LemmaScript port', name: 'pruneWindow, strengthened, refutes a window one tick too narrow', expect: ['Cannot prove loop invariant is preserved', 'fails on: pruneWindow('],
+         src: tc('''class C {
+                        @Requires({ log != null && log.every { int t -> t <= now } })
+                        @Ensures({ result.size() <= log.size() })
+                        @Ensures({ result.every { int t -> now - w < t && t <= now } })
+                        @Ensures({ log.every { int t -> t <= now - w || result.contains(t) } })
+                        static List<Integer> pruneWindow(List<Integer> log, int now, int w) {
+                            List<Integer> out = []
+                            int i = 0
+                            @Invariant({ 0 <= i && i <= log.size() && out.size() <= i })
+                            @Invariant({ out.every { int t -> now - w < t && t <= now } })
+                            @Invariant({ (0..<i).every { int j -> log[j] <= now - w || out.contains(log[j]) } })
+                            @Decreases({ log.size() - i })
+                            while (i < log.size()) {
+                                if (log[i] > now - w + 1) out.add(log[i])
+                                i = i + 1
+                            }
+                            return out
+                        }
+                    }''')],
         // pruneWindow as LemmaScript writes it: recurse on the tail, rebuild with the head. log.slice(1) is
         // log.drop(1), and [log[0], ...rest] is [log[0]] + rest (Phase 323).
         [group: 'LemmaScript port', name: 'pruneWindow recursive', ok: true,

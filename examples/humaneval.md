@@ -96,6 +96,11 @@ termination, and an `@Ensures` over the *returned list*'s size — the verifier 
 `result.size()` to the returned local's threaded size oracle so the postcondition resolves
 correctly. The Verus port of the same task has none of that — just the implementation.
 
+The size bound is a partial spec, and so is the stronger port's "every element is positive": neither says a
+positive must be *kept*, so changing `x > 0` to `x > 1` still proves. The complete spec adds
+`@Ensures({ xs.every { int x -> x <= 0 || result.contains(x) } })`, carried by the invariant
+`(0..<i).every { int j -> xs[j] <= 0 || positive.contains(xs[j]) }`, and with it `x > 1` is refuted.
+
 Tasks 042 / 152 / 062 are the **element-wise transforms** — the *map* counterpart to `get_positive`'s filter. Each
 builds a fresh list whose every element is a function of the input's, and the spec is a per-element `every` over the
 **returned** list — the verifier aliases `result[i]` to the built list's threaded element oracle, just as it aliases

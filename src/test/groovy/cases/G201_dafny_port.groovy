@@ -70,6 +70,53 @@ class G201_dafny_port {
                            [sum: sum, max: max]
                        }
                    }''')],
+        // SumMax strengthened (not in VSComp): `sum <= n * max` holds for an empty array whatever the two start at, so a
+        // contract-strength probe (mutate the body, re-verify) found `sum = -1` and `max = 1` still proving. Pinning both
+        // aggregates to the array's closes it.
+        [group: 'Dafny port', name: 'SumMax, strengthened: sum and max are the array\'s', ok: true,
+         src: tc('''class C {
+                       @Requires({ 0 <= n && a.length == n && (0..<n).every { a[it] >= 0 } })
+                       @Ensures({ result.sum <= n * result.max })
+                       @Ensures({ result.sum == a.sum() })
+                       @Ensures({ (0..<n).every { a[it] <= result.max } })
+                       @Ensures({ n == 0 ? result.max == 0 : (0..<n).any { a[it] == result.max } })
+                       static Map<String, Integer> sumMax(int[] a, int n) {
+                           int sum = 0, max = 0, i = 0
+                           @Invariant({ 0 <= i && i <= n && sum <= i * max })
+                           @Invariant({ sum == a[0..<i].sum(0) })
+                           @Invariant({ (0..<i).every { a[it] <= max } })
+                           @Invariant({ i == 0 ? max == 0 : (0..<i).any { a[it] == max } })
+                           @Decreases({ n - i })
+                           while (i < n) {
+                               if (max < a[i]) max = a[i]
+                               sum += a[i]
+                               i++
+                           }
+                           [sum: sum, max: max]
+                       }
+                   }''')],
+        [group: 'Dafny port', name: 'SumMax, strengthened, refutes a max that starts at 1', expect: ['Cannot prove loop invariant holds on entry', 'fails on: sumMax(new int[0], 0)'],
+         src: tc('''class C {
+                       @Requires({ 0 <= n && a.length == n && (0..<n).every { a[it] >= 0 } })
+                       @Ensures({ result.sum <= n * result.max })
+                       @Ensures({ result.sum == a.sum() })
+                       @Ensures({ (0..<n).every { a[it] <= result.max } })
+                       @Ensures({ n == 0 ? result.max == 0 : (0..<n).any { a[it] == result.max } })
+                       static Map<String, Integer> sumMax(int[] a, int n) {
+                           int sum = 0, max = 1, i = 0
+                           @Invariant({ 0 <= i && i <= n && sum <= i * max })
+                           @Invariant({ sum == a[0..<i].sum(0) })
+                           @Invariant({ (0..<i).every { a[it] <= max } })
+                           @Invariant({ i == 0 ? max == 0 : (0..<i).any { a[it] == max } })
+                           @Decreases({ n - i })
+                           while (i < n) {
+                               if (max < a[i]) max = a[i]
+                               sum += a[i]
+                               i++
+                           }
+                           [sum: sum, max: max]
+                       }
+                   }''')],
         // Find (linear search, Dafny tutorial): the "not present => forall a[k] != key" spec — binary
         // search's postcondition WITHOUT sortedness, so it isolates exactly what binary search adds. The
         // in-loop early `return i` (Phase 49b) witnesses the found case; the invariant carries the
@@ -105,6 +152,43 @@ class G201_dafny_port {
                                i = i + 1
                            }
                            return -1
+                       }
+                   }''')],
+        // Find strengthened (not in the Dafny tutorial): "index < 0" is all its contract says of a miss, so a
+        // contract-strength probe (mutate the body, re-verify) found `return -2` still proving, as it does for the
+        // BinarySearch below. A caller testing `== -1` needs the sentinel pinned.
+        [group: 'Dafny port', name: 'Find, strengthened: a miss returns exactly -1', ok: true,
+         src: tc('''class C {
+                       @Requires({ a != null })
+                       @Ensures({ result >= -1 })
+                       @Ensures({ result >= 0 ==> result < a.length && a[result] == key })
+                       @Ensures({ result < 0 ==> (0..<a.length).every { a[it] != key } })
+                       static int find(int[] a, int key) {
+                           int i = 0
+                           @Invariant({ 0 <= i && i <= a.length && (0..<i).every { a[it] != key } })
+                           @Decreases({ a.length - i })
+                           while (i < a.length) {
+                               if (a[i] == key) return i
+                               i = i + 1
+                           }
+                           return -1
+                       }
+                   }''')],
+        [group: 'Dafny port', name: 'Find, strengthened, refutes -2 for a miss', expect: ['Cannot prove postcondition of find', 'fails on: find(new int[0], '],
+         src: tc('''class C {
+                       @Requires({ a != null })
+                       @Ensures({ result >= -1 })
+                       @Ensures({ result >= 0 ==> result < a.length && a[result] == key })
+                       @Ensures({ result < 0 ==> (0..<a.length).every { a[it] != key } })
+                       static int find(int[] a, int key) {
+                           int i = 0
+                           @Invariant({ 0 <= i && i <= a.length && (0..<i).every { a[it] != key } })
+                           @Decreases({ a.length - i })
+                           while (i < a.length) {
+                               if (a[i] == key) return i
+                               i = i + 1
+                           }
+                           return -2
                        }
                    }''')],
         // BinarySearch (Dafny tutorial) — the VERBATIM textbook shape, `else return mid` inside the loop,
