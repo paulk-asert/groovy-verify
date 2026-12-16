@@ -188,6 +188,29 @@ increment, the JLS order the verifier models. The third was `[].sum()` being **n
 edge, which the verifier now refuses itself. A non-empty `a.max()`/`a.min()` well-definedness gap is still
 flagged for review.
 
+### Contract strength — does a proved contract say enough?
+
+The rung asks whether a proof is *true*; this asks whether the contract is *strong enough to matter*. Each method
+with an `@Ensures` in a verified case is mutated one change at a time and re-verified: an operator swapped, a
+constant ±1, an `if` negated, a returned value replaced (`[]`, `0`, `-1`, `true`, `null`, …), a statement deleted,
+two arguments swapped, a range's end or a `take`/`drop` count off by one, `++` for `--`. A mutant the verifier still
+accepts is run beside the original; a different result is a contract that couldn't tell them apart, reported with
+the input that shows it.
+
+```
+STRENGTH_GROUPS='LemmaScript port;Dafny port' STRENGTH_OUT=/path/report.txt \
+    ./gradlew --no-daemon :test --tests ContractStrengthRun
+```
+
+Each mutant gets one verdict: **killed** (refuted), **undecided**, **skipped** (outside the fragment),
+**verifier-error** (an internal error: a bug), **weak** (accepted, behaves differently), **unsound** (accepted, yet its
+postcondition fails at run time), **same-on-grid** (accepted, no grid input tells it apart: equivalence unknown, not
+proved) or **unrun** (a parameter type the grid lacks, a receiver it can't build). A list's element type is
+respected: a `List<String>` isn't fed Integers (which once made two versions both throw and read as equivalent).
+Verdicts are cached under `build/contract-strength/cache`, keyed by a hash of the verifier's own classes, so a re-run
+after a corpus or harness change reuses everything a verifier change didn't touch. A harness, not a gate; the report
+is the product. `ContractStrengthTest` (in `test`) checks the harness itself (Phases 553, 555).
+
 ## Keeping the docs in sync
 
 Four lints hold the documentation to the code. `./gradlew docLint` prints a human-readable report;

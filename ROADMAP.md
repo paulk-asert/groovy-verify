@@ -23101,6 +23101,54 @@ contract a plain assertion (1); `freshArray`'s `length >= 0` a plain assertion (
 Open: the recursive `pruneWindow`'s completeness still doesn't prove (the inductive step through `drop(1)` and
 `contains`), and a failing call over a long list is as long as the solver makes it (no shrinking).
 
+## Phase 555 — contract strength, slice 1: verdicts and operators  *(shipped — harness)*
+
+Phase 553's spike becomes a harness: `ContractStrength` (the operators, the verdicts, the cache, the grid run),
+`ContractStrengthRun` (the corpus run, skipped unless `STRENGTH_OUT` names the report) and `ContractStrengthTest` (the
+harness's own checks, in `test`). The spike file goes.
+
+- **Verdicts are split.** The spike's "undecided" held a solver timeout, a skipped obligation and an internal error
+  alike, and its regex read `fails (solver could not decide; counterexample found by bounded testing)`, a refutation
+  with a counterexample, as undecided. Now: one refutation kills a mutant; otherwise the worst of **verifier-error**,
+  **undecided**, **skipped**. A survivor is **weak**, **unsound**, **same-on-grid** (renamed from "equivalent": nothing
+  was proved) or **unrun**. Internal errors are listed on their own, whatever the verdict.
+- **More operators**, after the paper's lesson that the choice of operator decides what is found: a returned value
+  replaced by its type's plain values (`[]`, `0`, `1`, `-1`, `true`, `false`, `''`, `[:]`, `null`), the implicit
+  return of a last expression included; a statement deleted; adjacent arguments swapped; a range's `..` / `..<`
+  toggled; a non-constant `take` / `drop` / `subList` / `substring` count ±1; `++` / `--` swapped. The spike missed
+  `pruneWindow`'s `return []`, the plainest weakness there was; return replacement finds it first.
+- **A deleted statement is `assert true`.** `;` breaks an `if`'s body, and `{ }` after a statement is a closure argument
+  to it. The first run used `null`, which takes a loop out of the fragment: 54 of 59 deletions were skipped, not
+  judged. With `assert true`, 47 are killed, 5 weak, 4 undecided, 3 unrun.
+- **A list's element type is respected.** Only a `List<Integer>` gets the Integer-list grid; a `List<String>` or a raw
+  `List` is **unrun**, where `filter_by_prefix` was fed Integers, threw in both versions and read as equivalent.
+  Type-faithful generated inputs are slice 2.
+- **Verdicts are cached** (`build/contract-strength/cache`), keyed by the Groovy version, a hash of the verifier's
+  compiled classes and resources, the original and the mutant. The second run reused 396 of 454 verdicts: 384 s, not
+  1,691 s. (Groovy 6 makes a `File` that doesn't exist yet false, which kept the first cache from ever being written.)
+
+**The four port groups** (LemmaScript, Dafny, HumanEval, OpenJML; 30 cases): 454 mutants, 387 killed, 20 undecided
+(mostly `allocate`'s timeouts), 3 skipped, 1 verifier error, 26 weak, 9 same-on-grid, 8 unrun, **0 unsound**. By
+operator, killed / survived: constant 160 / 15, delete 47 / 8, operator 90 / 9, return 65 / 9, negate 22 / 2, step and
+swap all killed. The strengthened ports of Phase 553 have no weak survivor.
+
+New findings:
+
+- **`containsDuplicate`** (LemmaScript) states one direction only, `!result ==> no duplicates`, so `return true` proves
+  and says `[]` has a duplicate. Not yet strengthened.
+- **`leftPad`**'s `+` → `-` mutant hits `internal: Cannot cast object 'ch' with class 'com.microsoft.z3.SeqExpr'`: a
+  verifier bug on a body the verifier should refute or decline, to reduce and fix.
+
+**Shipped tests:** `ContractStrengthTest`, 8 cases: each operator reaches its change and leaves contracts and loop
+invariants alone; every mutant of a sample parses; message kinds (the bounded-testing refutation, both internal-error
+spellings) and verdict precedence; element types decide the grid; `abs` end to end (`return 0` weak on `abs(-3)`,
+`return -1` killed, `<` → `<=` same-on-grid); a deleted `out.add` judged weak, not skipped; a verdict cached from a
+directory that didn't exist.
+
+Next: slice 2, inputs from the declared types and the solver's models of `@Requires`; slice 3, equivalence posed to
+the solver for loop-free methods; slice 4, the `contractStrength` task and a reviewed list of choices a contract
+leaves open on purpose (`binarySearch`'s index among equal keys).
+
 ## Perf ceilings re-based (after Phase 542)
 
 The JUnit `test` run (the only place `PerfBudget` is asserted) passed at Phase 542 at 20,961 solver checks / 13,171
