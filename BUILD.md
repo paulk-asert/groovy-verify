@@ -204,12 +204,25 @@ STRENGTH_GROUPS='LemmaScript port;Dafny port' STRENGTH_OUT=/path/report.txt \
 
 Each mutant gets one verdict: **killed** (refuted), **undecided**, **skipped** (outside the fragment),
 **verifier-error** (an internal error: a bug), **weak** (accepted, behaves differently), **unsound** (accepted, yet its
-postcondition fails at run time), **same-on-grid** (accepted, no grid input tells it apart: equivalence unknown, not
-proved) or **unrun** (a parameter type the grid lacks, a receiver it can't build). A list's element type is
-respected: a `List<String>` isn't fed Integers (which once made two versions both throw and read as equivalent).
-Verdicts are cached under `build/contract-strength/cache`, keyed by a hash of the verifier's own classes, so a re-run
-after a corpus or harness change reuses everything a verifier change didn't touch. A harness, not a gate; the report
-is the product. `ContractStrengthTest` (in `test`) checks the harness itself (Phases 553, 555).
+postcondition fails at run time), **same-on-inputs** (accepted, no input tells it apart: equivalence unknown, not
+proved) or **unrun** (no input could run it).
+
+A survivor runs on three kinds of input, all meeting `@Requires`: a grid for each declared parameter type, its element
+type respected (a `List<String>` gets String lists, never Integers); the runtime rung's witnesses seeded from the
+precondition; and **the solver's models of `@Requires`**. For those, the method's body becomes `assert !(E)` for a spread
+of conditions E (each number negative, zero, one, larger; each array, list and string of a few sizes) and each refuted
+assertion's failing call is a model, `f([1, 2, 2] as int[], 3)`: a sorted array or a list of a given shape that a grid
+rarely hits, and inputs for types with no grid. An instance method's receiver is built through its constructors, and
+its fields after the call are compared too. A difference is shown on the plainest input that has one, as a call that
+can be run.
+
+What the verifier says of a mutant is cached under `build/contract-strength/cache`, in a folder named for a hash of the
+verifier's own classes, keyed by the mutant; reading it and running the survivors happen afresh each time, so a harness
+change never meets a stale verdict, and a re-run after a corpus change costs only what changed. A run clears the
+folders an earlier verifier left (only the harness's own files: a `STRENGTH_CACHE` pointed elsewhere loses nothing).
+An input the original itself fails at run time isn't compared on, but the verdict's detail counts it and shows the
+first, since an unsound original would look the same. A harness, not a gate; the report
+is the product. `ContractStrengthTest` (in `test`) checks the harness itself (Phases 553, 555, 556).
 
 ## Keeping the docs in sync
 

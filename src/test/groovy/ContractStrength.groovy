@@ -66,8 +66,9 @@ import java.util.concurrent.TimeoutException
  *   <li>{@code verifier-error} — nothing refuted, and the verifier hit an internal error: a bug to report;</li>
  *   <li>{@code weak} — accepted, and on some input it behaves differently from the original (the input is shown);</li>
  *   <li>{@code unsound} — accepted, yet its own postcondition fails at run time: a verifier bug;</li>
- *   <li>{@code same-on-grid} — accepted, and no grid input tells it apart: equivalence unknown, not proved;</li>
- *   <li>{@code unrun} — accepted, but it couldn't be run (parameter types the grid lacks, a receiver it can't build);</li>
+ *   <li>{@code same-on-inputs} — accepted, and no input tells it apart (the declared types' grid, the precondition's
+ *       seeds, the solver's models of {@code @Requires}): equivalence unknown, not proved;</li>
+ *   <li>{@code unrun} — accepted, but no input could run it (no grid and no model for a parameter, no receiver);</li>
  *   <li>{@code invalid} — the mutant doesn't compile even without the verifier: not a mutant, not counted.</li>
  * </ul>
  * Internal errors are listed on their own whatever the verdict, since a kill doesn't excuse one.
@@ -283,34 +284,142 @@ class ContractStrength {
             kinds.contains('undecided') ? 'undecided' : 'skipped'
     }
 
-    // ── run a survivor beside the original ────────────────────────────────────────────────────────────────────
+    // ── inputs: the declared types' grid, the precondition's seeds, the solver's models ───────────────────────
 
-    static final Map<String, List> DOMAIN = [
-        'int'          : [-3, -1, 0, 1, 2, 5, 9],
-        'long'         : [-3L, 0L, 1L, 5L],
-        'Integer'      : [-3, 0, 1, 2, 5],
-        'boolean'      : [true, false],
-        'int[]'        : [[] as int[], [4] as int[], [1, 3] as int[], [3, 1] as int[], [1, 2, 2, 5] as int[], [-2, 0, 7] as int[], [5, 5] as int[]],
-        'List<Integer>': [[], [4], [1, 3], [3, 1], [1, 2, 2, 5], [-2, 0, 7], [5, 5]],
-        'String'       : ['', 'a', 'ab', 'aba', 'hello'],
-    ]
+    static final List<Integer> INTS = [0, 1, 2, 3, 5, -1, -2, 10]   // RuntimeRung's int grid
+    static final List<List<Integer>> INT_LISTS = [[], [4], [1, 3], [3, 1], [1, 2, 2, 5], [-2, 0, 7], [5, 5]]   // ties and orders
+    static final List<String> STRINGS = ['', 'a', 'ab', 'aba', 'hello']
+    static final List<List<String>> STRING_LISTS = [[], ['a'], ['ab', 'b'], ['', 'aba', 'a'], ['hello', 'help']]
 
-    /** A parameter's grid key, element type included; null when the grid has none (the mutant is then unrun). */
-    static String key(Class p, Type g) {
-        if (p == int) return 'int'
-        if (p == long) return 'long'
-        if (p == Integer) return 'Integer'
-        if (p == boolean) return 'boolean'
-        if (p == int[]) return 'int[]'
-        if (p == String) return 'String'
-        if (List.isAssignableFrom(p)) {
-            // a raw List, or one of anything but Integer, isn't fed Integer lists: that made filter_by_prefix's
-            // List<String> throw in both versions and read as equivalent (Phase 553)
-            Type el = g instanceof ParameterizedType ? ((ParameterizedType) g).actualTypeArguments[0] : null
-            return el == Integer ? 'List<Integer>' : null
+    /**
+     * The grid for one declared parameter type, its element type respected: a {@code List<String>} gets String lists,
+     * never the Integer lists that made both versions of filter_by_prefix throw and read as equivalent (Phase 553).
+     * A reference type's grid includes null. Null when there is no grid for the type: the solver's models may
+     * still supply inputs.
+     */
+    static List gridFor(Class t, Type g, boolean withNull = true) {
+        List vs
+        Type el = g instanceof ParameterizedType ? ((ParameterizedType) g).actualTypeArguments[0] : null
+        if (t == int || t == Integer) vs = new ArrayList(INTS)
+        else if (t == int[]) vs = INT_LISTS.collect { it as int[] }
+        else if (t == String) vs = new ArrayList(STRINGS)
+        else if (List.isAssignableFrom(t) || t == Collection || t == Iterable) {
+            vs = el == Integer ? INT_LISTS.collect { new ArrayList(it) } : el == String ? STRING_LISTS.collect { new ArrayList(it) } : null
+        } else if (Set.isAssignableFrom(t)) {
+            vs = el == Integer ? RuntimeRung.makeIntSet() : el == String ? STRING_LISTS.collect { new LinkedHashSet(it) } : null
+        } else if (Map.isAssignableFrom(t)) {
+            vs = RuntimeRung.mapIsIntInt(g) ? RuntimeRung.makeIntMap() : null
+        } else {
+            vs = RuntimeRung.valuesFor(t, g)   // long, boolean, double, float, BigDecimal, char and their boxes
         }
-        null
+        if (vs != null && withNull && !t.primitive) vs = vs + [null]
+        vs
     }
+
+    /** At most {@code cap} combinations of the grids, in order, without building the whole product. */
+    static List<List> product(List<List> grids, int cap) {
+        List<List> out = []
+        if (grids.any { !it }) return out
+        int[] ix = new int[grids.size()]
+        while (out.size() < cap) {
+            out << (0..<grids.size()).collect { int i -> grids[i][ix[i]] }
+            int k = grids.size() - 1
+            while (k >= 0 && ++ix[k] == grids[k].size()) { ix[k] = 0; k-- }
+            if (k < 0) break
+        }
+        out
+    }
+
+    /**
+     * Inputs that meet {@code @Requires}, asked of the solver: the method's body becomes {@code assert !(E)} for a
+     * spread of conditions E (each number negative, zero, positive; each array, list and string of a few sizes; each
+     * boolean both ways), and its {@code @Ensures} go. Each assertion the verifier refutes comes with a failing call,
+     * a model of {@code @Requires ∧ E} rendered as Groovy: {@code f([1, 2, 2] as int[], 3)}. Its argument text is
+     * kept, to be evaluated in each version's class loader. This reaches what a grid rarely does, a sorted array
+     * or a list of a given shape, and a type the grid lacks.
+     */
+    static List<String> models(String src, String method) {
+        def cu = new CompilationUnit(new CompilerConfiguration(), null, new GroovyClassLoader(Thread.currentThread().contextClassLoader))
+        SourceUnit su = cu.addSource('Probe.groovy', src)
+        cu.compile(Phases.CONVERSION)
+        List<Integer> lineStart = [0]
+        src.eachWithIndex { ch, i -> if (ch == '\n') lineStart << i + 1 }
+        def off = { int line, int col -> lineStart[line - 1] + col - 1 }
+        MethodNode mn = su.AST.classes.collectMany { it.methods }.find { MethodNode m -> m.name == method && m.code && m.annotations.any { it.classNode.nameWithoutPackage == 'Ensures' } }
+        if (mn == null || mn.code.lineNumber < 0) return []
+        List<String> conds = []
+        mn.parameters.each { p ->
+            String n = p.name, t = p.type.nameWithoutPackage
+            if (p.type.array) t = p.type.componentType.nameWithoutPackage + '[]'
+            if (t in ['int', 'long', 'short', 'byte', 'Integer', 'Long']) conds += ["$n < 0", "$n == 0", "$n == 1", "$n > 1"]
+            else if (t in ['boolean', 'Boolean']) conds += [n, "!$n"]
+            else if (t.endsWith('[]')) conds += (0..4).collect { "$n != null && ${n}.length == $it" }
+            else if (t in ['List', 'ArrayList', 'Set', 'Collection', 'Map']) conds += (0..4).collect { "$n != null && ${n}.size() == $it" }
+            else if (t == 'String') conds += [0, 1, 3].collect { "$n != null && ${n}.length() == $it" }
+            else if (!p.type.primitive) conds += ["$n == null", "$n != null"]
+        }
+        conds << 'true'
+        String rtype = mn.returnType.nameWithoutPackage
+        String ret = rtype == 'void' ? '' : '\n        return ' + (rtype in ['int', 'long', 'short', 'byte'] ? '0' : rtype == 'boolean' ? 'false' :
+            rtype == 'char' ? '(char) 0' : rtype in ['double', 'float'] ? '0' : 'null')
+        String body = '{\n' + conds.collect { "        assert !($it)" }.join('\n') + ret + '\n    }'
+        List<Map> cuts = [[from: off(mn.code.lineNumber, mn.code.columnNumber), to: off(mn.code.lastLineNumber, mn.code.lastColumnNumber), text: body]]
+        mn.annotations.findAll { it.classNode.nameWithoutPackage == 'Ensures' && it.lineNumber > 0 }.each { a ->
+            cuts << [from: off(a.lineNumber, a.columnNumber), to: off(a.lastLineNumber, a.lastColumnNumber), text: '']
+        }
+        String probe = src
+        cuts.sort { -it.from }.each { c -> probe = probe.substring(0, c.from) + c.text + probe.substring(c.to) }
+        List<String> out = []
+        errors(probe).each { String e ->
+            int at = e.indexOf("fails on: ${method}(")
+            if (at < 0) return
+            int open = at + "fails on: ${method}(".length(), depth = 1, i = open
+            while (i < e.length() && depth > 0) { char ch = e.charAt(i); if (ch == '(' as char) depth++ else if (ch == ')' as char) depth--; i++ }
+            if (depth == 0) out << e.substring(open, i - 1)
+        }
+        out.unique()
+    }
+
+    /** Ways to build the receiver of an instance method: its no-argument constructor, else up to four calls of its
+     *  others with grid arguments that construct. Each is [parameter types, arguments]. */
+    static List<List> receivers(Class c) {
+        if (c.declaredConstructors.any { it.parameterCount == 0 }) return [[[], []]]
+        List<List> out = []
+        c.declaredConstructors.sort { it.parameterCount }.each { java.lang.reflect.Constructor k ->
+            if (out.size() >= 4) return
+            List<List> grids = (0..<k.parameterCount).collect { int i -> gridFor(k.parameterTypes[i], k.genericParameterTypes[i], false) }
+            product(grids, 40).each { List args ->
+                if (out.size() >= 4) return
+                try { k.newInstance(copy(args) as Object[]); out << [k.parameterTypes as List, args] } catch (Throwable ignored) { }
+            }
+        }
+        out
+    }
+
+    /** Every input for one method, worked out once and shared by all its mutants. */
+    static final Map<String, Map> INPUTS = [:].asSynchronized()
+
+    static Map inputsFor(String src, Class orig, Method mo) {
+        INPUTS.computeIfAbsent(sha256(src + '\u0000' + mo.name)) { String k ->
+            List<List> recvs = Modifier.isStatic(mo.modifiers) ? [null] : receivers(orig)
+            List<List> grids = (0..<mo.parameterCount).collect { int i -> gridFor(mo.parameterTypes[i], mo.genericParameterTypes[i]) }
+            Map<Integer, List> seeds = [:]
+            try { seeds = RuntimeRung.seedGrids(src, mo) } catch (Throwable ignored) { }
+            seeds.each { Integer i, List vs -> if (grids[i] != null) grids[i] = vs + grids[i] }
+            List<String> fromSolver = []
+            try { fromSolver = models(src, mo.name) } catch (Throwable ignored) { }
+            List<Map> inputs = []
+            // the grid first, so a difference is shown on the plainest input that has one; then the solver's models,
+            // for what the grid misses
+            recvs.each { List r ->
+                product(grids, recvs.size() > 1 ? 750 : 3000).each { List args -> inputs << [recv: r, args: args] }
+                fromSolver.each { String m -> inputs << [recv: r, model: m] }
+            }
+            [inputs: inputs, solver: fromSolver.size(), noReceiver: recvs.isEmpty()]
+        }
+    }
+
+    // ── run a survivor beside the original ────────────────────────────────────────────────────────────────────
 
     static Map compare(String src, String mutant, String name) {
         Class orig, mut
@@ -318,26 +427,36 @@ class ContractStrength {
             orig = load(src, name); mut = load(mutant, name)
         } catch (Throwable t) { return [verdict: 'unrun', detail: "load: ${t.message?.take(60)}"] }
         Method mo = orig.declaredMethods.find { it.name == name }, mm = mut.declaredMethods.find { it.name == name }
-        if (!Modifier.isStatic(mo.modifiers)) {
-            try { orig.getDeclaredConstructor() } catch (NoSuchMethodException e) { return [verdict: 'unrun', detail: 'no no-argument constructor for the receiver'] }
-        }
-        List<String> keys = (0..<mo.parameterCount).collect { int i -> key(mo.parameterTypes[i], mo.genericParameterTypes[i]) }
-        if (keys.any { it == null }) return [verdict: 'unrun', detail: "parameter types ${mo.genericParameterTypes*.typeName*.replace('java.lang.', '')*.replace('java.util.', '')}"]
-        List<List> inputs = keys ? keys.collect { DOMAIN[it] }.combinations().take(3000) : [[]]
+        Map in = inputsFor(src, orig, mo)
+        if (in.noReceiver) return [verdict: 'unrun', detail: 'no constructor call builds the receiver']
+        if (!in.inputs) return [verdict: 'unrun', detail: "no grid for parameter types ${mo.genericParameterTypes*.typeName*.replace('java.lang.', '')*.replace('java.util.', '')}, and no model from the solver"]
+        Map<String, List> origModels = evalModels(orig, in.inputs), mutModels = evalModels(mut, in.inputs)
         def pool = Executors.newSingleThreadExecutor { r -> def t = new Thread(r); t.daemon = true; t }
         try {
-            int ran = 0
-            for (List in : inputs) {
-                def a = outcome(orig, mo, in)
-                if (a.pre) continue
-                def b = pool.submit({ outcome(mut, mm, in) } as Callable).get(2, TimeUnit.SECONDS)
+            int ran = 0, solver = 0, origFails = 0
+            String origFail = null
+            for (Map input : (List<Map>) in.inputs) {
+                def a = outcome(orig, mo, input, origModels)
+                if (a.pre || a.skip) continue
+                // an input the original itself fails at run time (an overflow the unbounded-int model doesn't see) is
+                // the runtime rung's business, not a measure of the mutant: no comparison on it, but it is counted and
+                // shown, since an unsound original looks the same
+                if (a.post) {
+                    if (origFails++ == 0) origFail = "${call(orig, name, input)}: ${a.post}"
+                    continue
+                }
+                def b = pool.submit({ outcome(mut, mm, input, mutModels) } as Callable).get(2, TimeUnit.SECONDS)
+                if (b.skip) continue
                 ran++
-                if (b.post) return [verdict: 'unsound', detail: "proved, yet its postcondition fails at run time on ${name}(${show(in)}): ${b.post}"]
-                if (a.value != b.value) return [verdict: 'weak', detail: "${name}(${show(in)}) gives ${b.value}, the original ${a.value}"]
+                if (input.model != null) solver++
+                if (b.post) return [verdict: 'unsound', detail: "proved, yet its postcondition fails at run time on ${call(orig, name, input)}: ${b.post}"]
+                if (a.value != b.value) return [verdict: 'weak', detail: "${call(orig, name, input)} gives ${b.value.inspect()}, the original ${a.value.inspect()}"]
             }
-            return ran ? [verdict: 'same-on-grid', detail: "same on all ${ran} grid inputs that meet @Requires"] : [verdict: 'unrun', detail: 'no grid input meets @Requires']
+            String fails = origFails ? "; the original itself fails at run time on ${origFails}, first ${origFail}" : ''
+            return ran ? [verdict: 'same-on-inputs', detail: "same on all ${ran} inputs that meet @Requires (${solver} of them the solver's)${fails}"] :
+                [verdict: 'unrun', detail: "no input meets @Requires${fails}"]
         } catch (TimeoutException e) {
-            return [verdict: 'weak', detail: 'it does not terminate on some grid input']
+            return [verdict: 'weak', detail: 'it does not terminate on some input']
         } finally { pool.shutdownNow() }
     }
 
@@ -347,64 +466,150 @@ class ContractStrength {
         gcl.loadedClasses.find { c -> c.declaredMethods.any { it.name == method } }
     }
 
-    static Map outcome(Class c, Method m, List in) {
-        List args = in.collect { it instanceof int[] ? ((int[]) it).clone() : it instanceof List ? new ArrayList(it) : it }
+    /** The solver's argument texts evaluated in one version's class loader (a record or class they build is that
+     *  version's own), one script for them all; a text that doesn't evaluate is left out. */
+    static Map<String, List> evalModels(Class c, List<Map> inputs) {
+        List<String> texts = inputs.findResults { it.model }.unique()
+        Map<String, List> out = [:]
+        def shell = new GroovyShell(c.classLoader)
+        texts.each { String t ->
+            try { out[t] = (List) shell.evaluate("[$t]") } catch (Throwable ignored) { }
+        }
+        out
+    }
+
+    static Map outcome(Class c, Method m, Map input, Map<String, List> models) {
+        List args
+        if (input.model != null) {
+            if (!models.containsKey(input.model)) return [skip: true]
+            args = copy(models[input.model])
+        } else {
+            args = copy(input.args)
+        }
+        def target = null
+        if (!Modifier.isStatic(m.modifiers)) {
+            List<Class> ptypes = input.recv[0]
+            def k = c.declaredConstructors.find { it.parameterTypes*.name == ptypes*.name }
+            if (k == null) return [skip: true]
+            try { target = k.newInstance(copy(input.recv[1]) as Object[]) } catch (Throwable t) { return [skip: true] }
+        }
         try {
-            def target = Modifier.isStatic(m.modifiers) ? null : c.getDeclaredConstructor().newInstance()
             def r = m.invoke(target, args as Object[])
-            [value: norm([r] + args)]
+            // the receiver's fields after the call are part of what it did: `count = count + 1` deleted returns the
+            // same value and leaves a different object
+            [value: norm([r] + args) + (target != null ? [state(target)] : [])]
         } catch (java.lang.reflect.InvocationTargetException e) {
             String n = e.cause.class.simpleName
             if (n == 'PreconditionViolation') return [pre: true]
             if (n == 'PostconditionViolation' || n == 'ClassInvariantViolation') return [post: e.cause.message?.readLines()?.first()]
             [value: "throws $n".toString()]
+        } catch (IllegalArgumentException e) {
+            [skip: true]   // a model's value of another type than the parameter's
         }
+    }
+
+    static List copy(List xs) {
+        xs.collect { it instanceof int[] ? ((int[]) it).clone() : it instanceof Set ? new LinkedHashSet(it) : it instanceof List ? new ArrayList(it) :
+            it instanceof Map ? new LinkedHashMap(it) : it }
+    }
+
+    /** An object's own instance fields, by name. */
+    static Map state(Object o) {
+        o.class.declaredFields.findAll { f ->
+            !Modifier.isStatic(f.modifiers) && !f.synthetic && !f.name.contains('$') && f.name != 'metaClass'
+        }.collectEntries { f -> f.accessible = true; [f.name, norm(f.get(o))] }
     }
 
     static Object norm(Object v) { v instanceof int[] ? ((int[]) v).toList() : v instanceof List ? v.collect { norm(it) } : v }
 
-    static String show(List in) { in.collect { it instanceof int[] ? "new int[] ${((int[]) it).toList()}" : it instanceof String ? "'$it'" : "$it" }.join(', ') }
+    /** The input as a call someone could run: the solver's text as it gave it, a grid value as a literal. */
+    static String call(Class c, String name, Map input) {
+        String recv = input.recv ? "new ${c.simpleName}(${literals(input.recv[1])})." : ''
+        "$recv$name(${input.model != null ? input.model : literals(input.args)})".toString()
+    }
+
+    /** Values as Groovy literals, each evaluating back to what was passed: {@code ['a'] as Set}, {@code 'x' as char}. */
+    static String literals(List vs) { vs.collect { literal(it) }.join(', ') }
+
+    static String literal(Object v) {
+        v instanceof int[] ? "${((int[]) v).toList()} as int[]" :
+            v instanceof Set ? "[${((Set) v).collect { literal(it) }.join(', ')}] as Set" :
+            v instanceof List ? "[${((List) v).collect { literal(it) }.join(', ')}]" :
+            v instanceof Map ? (((Map) v) ? "[${((Map) v).collect { k, e -> "(${literal(k)}): ${literal(e)}" }.join(', ')}]" : '[:]') :
+            v instanceof Character ? "${v.toString().inspect()} as char" :
+            v instanceof Long ? "${v}L" :
+            v instanceof Double ? (((Double) v).naN || ((Double) v).infinite ? "Double.${v == Double.POSITIVE_INFINITY ? 'POSITIVE_INFINITY' : v == Double.NEGATIVE_INFINITY ? 'NEGATIVE_INFINITY' : 'NaN'}" : "${v}d") :
+            v instanceof Float ? (((Float) v).naN || ((Float) v).infinite ? "Float.${v == Float.POSITIVE_INFINITY ? 'POSITIVE_INFINITY' : v == Float.NEGATIVE_INFINITY ? 'NEGATIVE_INFINITY' : 'NaN'}" : "${v}f") :
+            v.inspect()
+    }
 
     // ── one mutant, start to finish, cached ───────────────────────────────────────────────────────────────────
 
     /**
-     * The verdict for one mutant of a verified source: [verdict, detail, internal (the internal-error messages)].
-     * With a cache directory, a verdict is kept under a hash of the verifier's own classes, the Groovy version, the
-     * original and the mutant, so a re-run after an unrelated change costs nothing and one after a verifier change
-     * recomputes everything.
+     * The verdict for one mutant of a verified source: [verdict, detail, internal (the internal-error messages),
+     * cached]. With a cache directory, what the verifier said of the mutant is kept under a hash of the verifier's own
+     * classes, the Groovy version and the mutant: the verifier's part is the slow one, and only a verifier change
+     * alters it. Reading those messages and running a survivor are the harness's part, done afresh each time, so a
+     * harness change (new inputs, a new verdict) never meets a stale verdict.
      */
     static Map judge(String src, Map site, File cacheDir = null) {
         String mutant = apply(src, site)
-        File cached = cacheDir != null ? new File(cacheDir, sha256(verifierFingerprint() + '\u0000' + src + '\u0000' + mutant)) : null
+        Map said = verifierSays(mutant, cacheDir)
+        if (said.invalid) return [verdict: 'invalid', detail: null, internal: [], cached: said.cached]
+        List<String> errs = said.errors
+        List<String> internal = errs.findAll { kind(it) == 'internal' }
+        Map r
+        if (errs) {
+            String v = verdictOf(errs)
+            String first = (errs.find { kind(it) == (v == 'killed' ? 'refuted' : v == 'verifier-error' ? 'internal' : v) } ?: errs[0]).readLines()[0]
+            r = [verdict: v, detail: first.take(140)]
+        } else {
+            try { r = compare(src, mutant, site.method) } catch (Throwable t) { r = [verdict: 'unrun', detail: t.toString().take(90)] }
+        }
+        r + [internal: internal, cached: said.cached]
+    }
+
+    /**
+     * [invalid] when the mutant doesn't compile without the verifier, else [errors]: the verifier's messages. Cached in
+     * a folder named for the verifier's fingerprint; the first use of a cache folder clears what an earlier verifier
+     * (or the slice-1 layout, loose files keyed with the original's text) left there, entries nothing reads again.
+     */
+    static Map verifierSays(String mutant, File cacheDir) {
+        File cached = cacheDir != null ? new File(cacheShard(cacheDir), sha256(mutant)) : null
         if (cached?.exists()) {
             def p = new Properties(); cached.withReader('UTF-8') { p.load(it) }
-            return [verdict: p.verdict, detail: p.detail ?: null, internal: p.internal ? p.internal.split('\u0001') as List : [], cached: true]
+            return p.invalid ? [invalid: true, cached: true] : [errors: p.errors ? p.errors.split('\u0001') as List : [], cached: true]
         }
-        Map r
-        if (errors(unverified(mutant))) {
-            r = [verdict: 'invalid', detail: null, internal: []]
-        } else {
-            List<String> errs = errors(mutant)
-            List<String> internal = errs.findAll { kind(it) == 'internal' }
-            if (errs) {
-                String v = verdictOf(errs)
-                String first = (errs.find { kind(it) == (v == 'killed' ? 'refuted' : v == 'verifier-error' ? 'internal' : v) } ?: errs[0]).readLines()[0]
-                r = [verdict: v, detail: first.take(140), internal: internal]
-            } else {
-                Map run
-                try { run = compare(src, mutant, site.method) } catch (Throwable t) { run = [verdict: 'unrun', detail: t.toString().take(90)] }
-                r = run + [internal: []]
-            }
-        }
+        Map said = errors(unverified(mutant)) ? [invalid: true] : [errors: errors(mutant)]
         if (cached != null) {   // not `if (cached)`: Groovy 6 makes a File that doesn't exist yet false
-            cacheDir.mkdirs()
+            cached.parentFile.mkdirs()
             def p = new Properties()
-            p.verdict = r.verdict
-            if (r.detail) p.detail = r.detail.toString()
-            if (r.internal) p.internal = r.internal.join('\u0001')
+            if (said.invalid) p.invalid = 'true' else if (said.errors) p.errors = said.errors.join('\u0001')
             cached.withWriter('UTF-8') { p.store(it, null) }
         }
-        r
+        said + [cached: false]
+    }
+
+    private static final Set<String> PRUNED = ([] as Set<String>).asSynchronized()
+
+    /**
+     * This verifier's folder in a cache, the others pruned on first use. Only what the harness writes is removed: a
+     * 64-hex-digit file, and a 16-hex-digit folder's 64-hex-digit files, so a STRENGTH_CACHE pointed elsewhere by
+     * mistake loses nothing of its own.
+     */
+    static File cacheShard(File cacheDir) {
+        String fp = verifierFingerprint().take(16)
+        File shard = new File(cacheDir, fp)
+        if (PRUNED.add(cacheDir.canonicalPath)) {
+            cacheDir.listFiles()?.each { File f ->
+                if (f.file && f.name ==~ /\p{XDigit}{64}/) f.delete()
+                else if (f.directory && f.name != fp && f.name ==~ /\p{XDigit}{16}/) {
+                    f.listFiles()?.each { File e -> if (e.file && e.name ==~ /\p{XDigit}{64}/) e.delete() }
+                    f.delete()   // only if now empty
+                }
+            }
+        }
+        shard
     }
 
     private static String fingerprint

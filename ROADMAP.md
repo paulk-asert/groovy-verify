@@ -23149,6 +23149,56 @@ Next: slice 2, inputs from the declared types and the solver's models of `@Requi
 the solver for loop-free methods; slice 4, the `contractStrength` task and a reviewed list of choices a contract
 leaves open on purpose (`binarySearch`'s index among equal keys).
 
+## Phase 556 — contract strength, slice 2: inputs that fit  *(shipped — harness)*
+
+Slice 1's survivors ran on a fixed grid keyed by a handful of types: 8 of 454 mutants couldn't run at all (a
+`List<String>`, a receiver with no no-argument constructor), and one ran on the single grid input that met its
+precondition. A survivor now runs on three kinds of input, all meeting `@Requires`:
+
+- **A grid for each declared type**, built on the runtime rung's (`RuntimeRung.valuesFor`, `long`, `double`,
+  `BigDecimal`, `char`, Integer sets and maps), with the slice-1 `int[]` / `List<Integer>` values kept for their ties and
+  orders, String lists added, and null for a reference type. The element type decides: a raw `List` has no grid.
+- **The rung's precondition witnesses** (`RuntimeRung.seedGrids`), ahead of the grid for their parameter.
+- **The solver's models of `@Requires`.** The method's body becomes `assert !(E)` for a spread of conditions E: each
+  number `< 0`, `== 0`, `== 1`, `> 1`; each array, list and string of a few sizes; each boolean both ways; each other
+  reference null and not, and its `@Ensures` go. Each refuted assertion's failing call is a model of `@Requires ∧ E`,
+  rendered as Groovy (`f([1, 2, 2] as int[], 3)`); its text is evaluated in each version's own class loader, so a
+  record it builds is that version's. One probe per method, shared by all its mutants: no new SMT code, the verifier's
+  own failing calls. `isSorted() && k > 2` gets a model of every requested size.
+
+An instance method's **receiver** is built through its constructors (the no-argument one, else up to four calls of the
+others with grid arguments that construct), and **its fields after the call** are compared with the result and the
+arguments. The grid runs first, so a difference is shown on the plainest input that has one, and values are shown as
+Groovy literals that evaluate back to the input (`['a']`, `'x' as char`, `1.5d`). An input the original fails at run
+time (an overflow the unbounded-int model doesn't see) isn't compared on: that is the runtime rung's question. It is
+counted in the detail, with the first such call, since an unsound original would look the same. `same-on-grid` is now **same-on-inputs**, its detail saying
+how many inputs were the solver's.
+
+**The cache now holds what the verifier said, not the verdict**, keyed by the verifier's fingerprint and the mutant.
+Slice 1 cached whole verdicts, so a harness change would have met stale ones; reading the messages and running the
+survivors are now done afresh. Entries sit in a folder per verifier fingerprint, and a run prunes the other folders
+and slice 1's loose files, which nothing reads again (only 64- and 16-hex-digit names are touched). A re-run with the verifier unchanged took 69 s; cold, 1,935 s.
+
+**The four port groups** (30 cases, 454 mutants): 388 killed, 19 undecided, 3 skipped, 1 verifier error, **36 weak**
+(from 26), **7 same-on-inputs** (from 9), **0 unrun** (from 8), 0 unsound. Newly weak: `filter_by_prefix` (five
+mutants; deleting `result.add` returns `[]` for `filterByPrefix(['a'], '')`), `invert-injection`'s `return new int[0]`
+(a solver model; the grid had one input meeting its precondition), and `Counter`, below. The seven left are `<`/`<=`
+and `>`/`>=` swaps in SumMax (twice), `binarySearch`, `clamp` (twice) and `maxElement`, and a constant in `zigzag`:
+candidates for slice 3's equivalence proof.
+
+New finding: **`Counter`** (LemmaScript) says `result == old.count` of `increment()` and nothing of the count after it,
+so deleting `count = count + 1` proves, and `new Counter(1).increment()` leaves `count` at 0. Not yet strengthened.
+
+**Shipped tests:** `ContractStrengthTest` gains five (13): values shown as literals that evaluate back to themselves
+(a `char` was shown bare, a String inside a list unquoted: `filterByPrefix([a], '')`); the cache's pruning, an
+unrelated file left alone; the solver's models of `a.isSorted() && k > 2` all meet it
+and reach every requested size; `Counter`'s receiver built through `Counter(int)`, `return 0` killed (the count on entry is any below
+`max`), its deleted increment weak on the receiver's state, the fields matched one by one (their order is the JVM's); HumanEval 029's `List<String>` port runs, its deleted `add` weak on `filterByPrefix(['a'], '')`. The grid test now checks element
+types, null for a reference, and a raw `List`'s missing grid; `abs`'s weak input is the grid's `abs(-1)`.
+
+Next: slice 3, equivalence posed to the solver for a loop-free method, the bodies inlined into one method (a
+same-class call is a shared symbol or read through its contract, so `f(x) == g(x)` says nothing of the bodies).
+
 ## Perf ceilings re-based (after Phase 542)
 
 The JUnit `test` run (the only place `PerfBudget` is asserted) passed at Phase 542 at 20,961 solver checks / 13,171

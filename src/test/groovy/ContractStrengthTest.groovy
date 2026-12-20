@@ -101,12 +101,98 @@ class ContractStrengthTest {
     @Test
     void gridKeepsToDeclaredElementTypes() {
         def m = Holder.getDeclaredMethods().find { it.name == 'f' }
-        assert ContractStrength.key(m.parameterTypes[0], m.genericParameterTypes[0]) == 'List<Integer>'
-        assert ContractStrength.key(m.parameterTypes[1], m.genericParameterTypes[1]) == null   // List<String>: unrun, not "equivalent"
-        assert ContractStrength.key(m.parameterTypes[2], m.genericParameterTypes[2]) == null   // raw List
+        def grid = { int i -> ContractStrength.gridFor(m.parameterTypes[i], m.genericParameterTypes[i]) }
+        assert grid(0).findAll { it }.every { it.every { e -> e instanceof Integer } }
+        assert grid(1).findAll { it }.every { it.every { e -> e instanceof String } }   // never Integers (Phase 553)
+        assert grid(2) == null                                                          // raw: the solver's models only
+        assert null in grid(1) && !(null in grid(3))                                    // a reference may be null; an int not
+        assert grid(4).findAll { it != null }.every { it instanceof Set && it.every { e -> e instanceof String } }
     }
 
-    static class Holder { static void f(List<Integer> a, List<String> b, List c) { } }
+    static class Holder { static void f(List<Integer> a, List<String> b, List c, int n, Set<String> s) { } }
+
+    @Test
+    void solverModelsMeetRequires() {
+        String src = tc('''class C {
+            @Requires({ a != null && a.isSorted() && k > 2 })
+            @Ensures({ result >= -1 })
+            static int f(int[] a, int k) { return -1 }
+        }''')
+        List<String> ms = ContractStrength.models(src, 'f')
+        assert ms.size() >= 5, ms
+        def shell = new GroovyShell()
+        ms.each { String t ->
+            List args = (List) shell.evaluate("[$t]")
+            int[] a = (int[]) args[0]
+            assert args[1] > 2 && (a as List) == (a as List).sort(false), t   // every model meets @Requires
+        }
+        // the spread reaches each requested size
+        assert (0..4).every { n -> ms.any { ((int[]) shell.evaluate("[$it]")[0]).length == n } }, ms
+    }
+
+    @Test
+    void aReceiverIsBuiltThroughItsConstructor() {
+        String src = tc('''class Counter {
+            int count = 0
+            final int max
+            Counter(int max) { this.max = max }
+            @Requires({ count < max })
+            @Ensures({ result == old.count })
+            int increment() { int o = count; count = count + 1; return o }
+        }''')
+        Map site = ContractStrength.sites(src).find { it.desc == 'return o → return 0' }
+        Map r = ContractStrength.judge(src, site)
+        assert r.verdict == 'killed', r   // the count on entry is any below max, not the constructor's 0
+        Map dropped = ContractStrength.judge(src, ContractStrength.sites(src).find { it.desc == 'delete count = count + 1' })
+        // the result is the same; the receiver isn't: "result == old.count" never says the count must advance
+        // (was unrun: no no-argument constructor); the fields are matched one by one, their order being the JVM's
+        assert dropped.verdict == 'weak', dropped
+        def (mutantSide, originalSide) = dropped.detail.split(', the original ') as List
+        assert mutantSide =~ /^new Counter\(\d+\)\.increment\(\) gives / && mutantSide.contains("'count':0"), dropped
+        assert originalSide.contains("'count':1"), dropped
+    }
+
+    @Test
+    void aListOfStringsRuns() {
+        // HumanEval 029's stronger port, verbatim: every result starts with the prefix, nothing says one must be kept
+        String src = tc('''class C {
+            @Requires({ xs != null && prefix != null })
+            @Ensures({ Forall.range(0, result.size(), { int k -> result[k].startsWith(prefix) }) })
+            static List<String> filterByPrefix(List<String> xs, String prefix) {
+                List<String> result = []
+                int i = 0
+                @Invariant({ result != null && 0 <= i && i <= xs.size() &&
+                             Forall.range(0, result.size(), { int k -> result[k].startsWith(prefix) }) })
+                @Decreases({ xs.size() - i })
+                while (i < xs.size()) {
+                    if (xs[i] != null && xs[i].startsWith(prefix)) {
+                        result.add(xs[i])
+                    }
+                    i = i + 1
+                }
+                return result
+            }
+        }''')
+        assert ContractStrength.errors(src) == []
+        Map r = ContractStrength.judge(src, ContractStrength.sites(src).find { it.desc == 'delete result.add(xs[i])' })
+        assert r.verdict == 'weak', r   // was unrun: List<String> had no grid
+        // the input is shown as a call that runs: its Strings quoted, inside the list too
+        assert r.detail.startsWith("filterByPrefix(['a'], '') gives "), r
+    }
+
+    @Test
+    void inputsAreShownAsLiteralsThatEvaluateBack() {
+        List vs = [['a', ''] , ['x'] as Set, [1: 'b'], [:], 'q' as char, 5L, 1.5d, Double.NaN, 2.5f, new BigDecimal('1.5'),
+                   [1, 2] as int[], null, "it's"]
+        String text = ContractStrength.literals(vs)
+        List back = (List) new GroovyShell().evaluate("[$text]")
+        assert back.size() == vs.size(), text
+        vs.eachWithIndex { v, i ->
+            def b = back[i]
+            assert (v == null ? b == null : b.getClass() == v.getClass() || (v instanceof Set && b instanceof Set) || (v instanceof Map && b instanceof Map)), "$i: $text"
+            assert (v instanceof int[] ? (b as List) == (v as List) : v instanceof Double && v.naN ? b.naN : b == v), "$i: $text"
+        }
+    }
 
     @Test
     void verdictsEndToEnd() {
@@ -120,9 +206,9 @@ class ContractStrengthTest {
         Map<String, Map> by = ContractStrength.sites(abs).collectEntries { [it.desc, it] }
         // a contract of "non-negative" lets 0 through for a negative input: weak, with the input that shows it
         Map weak = ContractStrength.judge(abs, by['return -x → return 0'])
-        assert weak.verdict == 'weak' && weak.detail.startsWith('abs(-3) gives [0, -3], the original [3, -3]')
+        assert weak.verdict == 'weak' && weak.detail.startsWith('abs(-1) gives [0, -1], the original [1, -1]'), weak   // the grid's plainest
         assert ContractStrength.judge(abs, by['return x → return -1']).verdict == 'killed'
-        assert ContractStrength.judge(abs, by['`<` → `<=`']).verdict == 'same-on-grid'
+        assert ContractStrength.judge(abs, by['`<` → `<=`']).verdict == 'same-on-inputs'
     }
 
     @Test
@@ -146,5 +232,24 @@ class ContractStrengthTest {
             assert first.verdict == 'killed' && !first.cached
             assert second.verdict == 'killed' && second.cached && second.detail == first.detail
         } finally { root.deleteDir() }
+    }
+
+    @Test
+    void cachePrunesWhatNothingReadsAgain() {
+        String src = tc('''class C {
+            @Ensures({ result >= 0 })
+            static int one() { return 1 }
+        }''')
+        Map site = ContractStrength.sites(src).find { it.desc == 'return 1 → return -1' }
+        File dir = File.createTempDir()
+        try {
+            File loose = new File(dir, 'a' * 64), stale = new File(dir, 'b' * 16), mine = new File(dir, 'notes.txt')
+            loose.text = 'verdict=killed'                                    // slice 1's layout
+            stale.mkdirs(); new File(stale, 'c' * 64).text = 'errors=x'      // an earlier verifier's folder
+            mine.text = 'kept'                                               // not the harness's: never touched
+            assert ContractStrength.judge(src, site, dir).verdict == 'killed'
+            assert !loose.exists() && !stale.exists() && mine.text == 'kept'
+            assert new File(dir, ContractStrength.verifierFingerprint().take(16)).listFiles().size() == 1
+        } finally { dir.deleteDir() }
     }
 }

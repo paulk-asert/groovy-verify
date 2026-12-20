@@ -29,7 +29,7 @@ import org.junit.jupiter.api.Test
  */
 class ContractStrengthRun {
 
-    static final List<String> VERDICTS = ['killed', 'undecided', 'skipped', 'verifier-error', 'weak', 'unsound', 'same-on-grid', 'unrun']
+    static final List<String> VERDICTS = ['killed', 'undecided', 'skipped', 'verifier-error', 'weak', 'unsound', 'same-on-inputs', 'unrun']
 
     @Test
     void run() {
@@ -70,11 +70,11 @@ class ContractStrengthRun {
         int counted = tally.findAll { it.key != 'invalid' }.values().sum(0) as int
         report << "\nTotals: ${counted} mutants (${tally.invalid} more didn't compile without the verifier)\n"
         VERDICTS.each { v -> if (tally[v]) report << "  ${v.padRight(15)} ${tally[v]}\n" }
-        report << "\nBy operator (killed / survived: weak, same-on-grid, unrun / other):\n"
+        report << "\nBy operator (killed / survived: weak, same-on-inputs, unrun / other):\n"
         byOp.sort().each { String op, Map<String, Integer> t ->
-            int survived = t.weak + t.'same-on-grid' + t.unrun + t.unsound
+            int survived = t.weak + t.'same-on-inputs' + t.unrun + t.unsound
             int other = t.undecided + t.skipped + t.'verifier-error'
-            report << "  ${op.padRight(12)} ${t.killed} / ${survived} (${t.weak} weak, ${t.'same-on-grid'} same-on-grid, ${t.unrun} unrun${t.unsound ? ", ${t.unsound} UNSOUND" : ''}) / ${other}\n"
+            report << "  ${op.padRight(12)} ${t.killed} / ${survived} (${t.weak} weak, ${t.'same-on-inputs'} same-on-inputs, ${t.unrun} unrun${t.unsound ? ", ${t.unsound} UNSOUND" : ''}) / ${other}\n"
         }
         if (internal) {
             report << "\nInternal errors (${internal.size()}), each a verifier bug to report:\n"
