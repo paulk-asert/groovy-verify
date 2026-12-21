@@ -23199,6 +23199,37 @@ types, null for a reference, and a raw `List`'s missing grid; `abs`'s weak input
 Next: slice 3, equivalence posed to the solver for a loop-free method, the bodies inlined into one method (a
 same-class call is a shared symbol or read through its contract, so `f(x) == g(x)` says nothing of the bodies).
 
+## Phase 557 — Rattle ports, and failing calls past the eighth iteration  *(shipped — examples, diagnostics)*
+
+`examples/rattle.md` ports two programs of Anthropic's Rattle (Apache 2.0), group `Rattle port` (G595, 6 cases). Its
+bowling scorer, which Rattle proves safe and which panics on a sheet short of its bonus roll: here the index is an
+obligation, and a sheet padded to 21 proves it and `result <= 300`. And the first step of Dekker's lock as atomic steps
+over an invariant, in the style of the P170 ticket lock: a model of the protocol, sequentially consistent, not the threads.
+
+Reading the ports' diagnostics in full showed five faults, all fixed:
+
+- **A counterexample broke its own precondition.** A bounds check drops the quantified conjuncts (Phase 91b), so its
+  model gave `rolls[0] = 11` under every roll in 0..10. Phase 337 repaired the elements for the `fails on:` call only;
+  the counterexample now shows the repaired ones too.
+- **A false failing call.** The exact replay from entry dropped those conjuncts as well. Its model could reach a branch
+  on the contents only with values the precondition forbids, and the repair then put in others that miss the branch:
+  `score(new int[20])`, which returns 0. The replay now keeps the whole @Requires. It decides only which call is shown.
+- **The search stopped at eight iterations**, and bowling fails at the tenth. `ENTRY_UNROLL` is now 16.
+- **The trigger checks walked a term as a tree.** `mentions` and `containsForbiddenPattern` (`Z3Backend`) revisited shared
+  subterms, exponentially: sixteen unrolled `swap`s (P166) never finished. Each subterm is now visited once.
+- **Array elements sorted as text**, `a[10]` before `a[2]`. A run of digits now compares as a number.
+
+Also, the runtime rung built every combination of a method's inputs before keeping 256, and ran out of heap on the
+Dekker steps' ten `int` parameters. `RuntimeRung.firstCombinations` stops at the cap, in the same order.
+
+**Cost:** `verify` went from 21,732 solver checks to 22,223 (13,565 solved to 14,070), UNKNOWN unchanged at 38, within the
+ceilings. The boundary cases of Phases 371 and 464 moved from the tenth iteration to the eighteenth.
+
+**Shipped tests:** G595, and `CounterexampleDisplayTest` (3). Mutation-checked, 4 of 4 killed: no repaired elements; the
+replay dropping quantifiers; the cap back at 8; the text sort.
+
+Open: a failure past the sixteenth iteration still shows no call.
+
 ## Perf ceilings re-based (after Phase 542)
 
 The JUnit `test` run (the only place `PerfBudget` is asserted) passed at Phase 542 at 20,961 solver checks / 13,171
