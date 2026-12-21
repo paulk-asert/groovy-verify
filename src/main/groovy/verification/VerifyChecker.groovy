@@ -1649,7 +1649,7 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
         'checked at an arbitrary iteration, with what the loop writes unknown, and no run is known to get there (an ' +
         '@Invariant saying what holds at each iteration would be assumed instead)'
     static final String LOOP_CALL_NOTE = 'no failing call: the failure is at a loop iteration the check reaches through ' +
-        'the loop\'s summary, not from entry, and no run of its first eight iterations gets there, so no call is known ' +
+        'the loop\'s summary, not from entry, and no run of its first sixteen iterations gets there, so no call is known ' +
         'to fail (it may not be reachable)'
 
     @Override
@@ -3392,6 +3392,7 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
         }
         reproBreaksRequires = false
         reproMapShown = false
+        reproRepaired = null
         r.failingCall = outsideKind != null ? null : buildFailingCall(r.counterexample, r.sortedCounterexample)
         String breaks = reproBreaksRequires && reproMapShown ? REPRO_MAP_BREAKS_REQUIRES : REPRO_BREAKS_REQUIRES   // Phase 483
         if (reproBreaksRequires && !r.notes.contains(breaks)) r.notes.add(breaks)
@@ -3524,6 +3525,13 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
                     if (!r.notes.contains(why)) r.notes.add(why)
                 }
             }
+        }
+        // A check that drops the quantified precondition conjuncts (Phase 91b) gets a model whose elements may break them
+        // (`rolls[0] = 11` under every roll in 0..10). The shown call's elements were repaired to meet them (Phase 337):
+        // the counterexample shows those, so it meets the precondition and agrees with the call (and, when the call is
+        // withheld for another reason, still meets it: the scalars and sizes are the model's own).
+        if (reproRepaired != null && r.counterexample != null) {
+            reproRepaired.each { String k, Long v -> if (k.endsWith(']') && r.counterexample.containsKey(k)) r.counterexample.put(k, v) }
         }
         // Phase 125 — array names whose Int-valued *elements* are meaningful to print: a parameter or instance
         // field reflects the actual input/entry state. A *local* array's model value is its arbitrary pre-state
@@ -4058,8 +4066,10 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
         }
         reproMapLiterals = new HashMap<String, String>()   // Phase 485 — the maps the call shows with their entries
         sortedCe?.each { String k, String v -> if (k.endsWith('{}') && v != '?') reproMapLiterals.put(k.substring(0, k.length() - 2), v) }
+        Map<String, Long> before = ce
         ce = reproUnderRequires(ce)
         if (ce == null) { reproBreaksRequires = true; return null }
+        if (!ce.is(before)) reproRepaired = ce
         Map<String, String> shownSorted = new HashMap<String, String>(sortedCe ?: [:])
         reproMapLiterals.each { String k, String v -> shownSorted.put(k + '{}', v) }
         List<String> args = new ArrayList<String>()
@@ -4275,6 +4285,9 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
 
     /** Set by {@link #buildFailingCall} when it withheld the call because its arguments break {@code @Requires}. */
     private boolean reproBreaksRequires = false
+    /** The model a shown call was rendered from, when its elements were repaired to meet the precondition (Phase 337);
+     *  null when the model was used as it came. */
+    private Map<String, Long> reproRepaired = null
     /** Phase 483 — set by {@link #reproUnderRequires} when a precondition over a map parameter whose entries the model
      *  didn't give (shown `[:]`) was re-checked */
     private boolean reproMapShown = false
@@ -9893,6 +9906,10 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
             // Phase 371 — a witness starts at entry, where the whole @Requires holds (a quantified conjunct a check
             // drops is re-checked against the call it renders, Phase 337)
             Expression req = entryPath != null ? (entryReq ?: loopEntryReq) : reqAst
+            // ... and keeps them: a witness decides only the call, and a path through a branch on the contents needs
+            // them (bowling's strike on roll 18, which without `every roll in 0..10` took an 11 the call couldn't keep,
+            // so Phase 337 put in zeros, a call that takes no strike and doesn't fail). Undecided, no call is shown.
+            if (entryPath != null) stripQ = false
             if (req != null) {
                 Expression r0 = stripQ ? dropQuantifierConjuncts(req) : req
                 if (r0 != null) {
@@ -9943,7 +9960,7 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
     }
 
     /** Phase 371 — how many iterations a loop witness is sought along, and how many paths at most (nested loops). */
-    private static final int ENTRY_UNROLL = 8
+    private static final int ENTRY_UNROLL = 16
     private static final int ENTRY_PATHS = 32
 
     /** Phase 371 — the full @Requires, for a witness that starts at entry (set beside {@link #loopEntryPaths}). */
@@ -21405,7 +21422,7 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
     }
 
     static final String PRESERVE_CALL_NOTE = 'no failing call: the invariant is broken from a state it allows at an ' +
-        'iteration\'s start, not one reached from entry, and no run of the loop\'s first eight iterations breaks it (it may ' +
+        'iteration\'s start, not one reached from entry, and no run of the loop\'s first sixteen iterations breaks it (it may ' +
         'hold on every run without being inductive: strengthen it)'
 
     /**
@@ -21453,11 +21470,11 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
     }
 
     static final String IN_LOOP_EXIT_CALL_NOTE = 'no failing call: the failure is at an exit inside the loop, in a state ' +
-        'its invariant allows on some iteration, not one reached from entry, and no run of its first eight iterations ' +
+        'its invariant allows on some iteration, not one reached from entry, and no run of its first sixteen iterations ' +
         'exits there (the invariant may be too weak for the postcondition)'
 
     static final String POST_LOOP_CALL_NOTE = 'no failing call: the failure is in a state the loop\'s invariant allows ' +
-        'when it exits, not one reached from entry, and no run of its first eight iterations gets there (the invariant ' +
+        'when it exits, not one reached from entry, and no run of its first sixteen iterations gets there (the invariant ' +
         'may be too weak for the postcondition)'
 
     /**

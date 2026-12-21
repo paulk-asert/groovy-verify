@@ -151,6 +151,28 @@ class RuntimeRung {
         }
     }
 
+    /** The first {@code max} of {@code perParam.combinations()}, in the same order (the first list varies fastest,
+     *  duplicates kept, an empty list gives none), without building the whole product: ten int parameters made
+     *  billions and ran out of heap before the cap applied. */
+    static List<List> firstCombinations(List<List> perParam, int max) {
+        if (perParam.isEmpty()) return [[]]
+        if (perParam.any { it.isEmpty() }) return []
+        List<List> out = []
+        int[] at = new int[perParam.size()]
+        while (out.size() < max) {
+            out << (0..<at.length).collect { int i -> perParam[i][at[i]] }
+            int k = 0
+            while (k < at.length) {
+                at[k]++
+                if (at[k] < perParam[k].size()) break
+                at[k] = 0
+                k++
+            }
+            if (k == at.length) break
+        }
+        out
+    }
+
     static Map exercise(Method m, String src) {
         def perParam = []
         boolean ungen = false
@@ -165,8 +187,7 @@ class RuntimeRung {
             perParam << (seeds[i] ? (seeds[i] + list) : list)    // prepend the seed so it's tried within MAX_COMBOS
         }
         if (ungen) return [kind: 'excluded-type', detail: m.parameterTypes.find { valuesFor(it, null) == null }?.simpleName]
-        List<List> combos = perParam.isEmpty() ? [[]] : perParam.combinations()
-        if (combos.size() > MAX_COMBOS) combos = combos.take(MAX_COMBOS)
+        List<List> combos = firstCombinations(perParam, MAX_COMBOS)
         int inDomain = 0
         for (args in combos) {
             Boolean tiCond = throwsIfCondition(m, src, args)   // Phase 213 — null when no/uneval @ThrowsIf

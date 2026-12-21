@@ -1203,8 +1203,30 @@ class Reporter {
         ((ce ?: [:]).entrySet()
           .collect { "${shownKey(it.key)} = ${booleanKeys?.contains(it.key) ? it.value != 0L : it.value}".toString() } +   // Phase 430
          (textValues ?: [:]).collect { k, v -> "${shownKey(k)} = ${v}".toString() })                                       // Phase 440
-          .sort()
+          .sort { String x, String y -> naturalOrder(x, y) }
           .join(", ")
+    }
+
+    /** Text order, except that a run of digits compares as a number, so {@code a[2]} comes before {@code a[10]}. */
+    static int naturalOrder(String x, String y) {
+        int i = 0, j = 0
+        while (i < x.length() && j < y.length()) {
+            char cx = x.charAt(i), cy = y.charAt(j)
+            if (Character.isDigit(cx) && Character.isDigit(cy)) {
+                int ei = i, ej = j
+                while (ei < x.length() && Character.isDigit(x.charAt(ei))) ei++
+                while (ej < y.length() && Character.isDigit(y.charAt(ej))) ej++
+                String nx = x.substring(i, ei).replaceFirst(/^0+(?=.)/, ''), ny = y.substring(j, ej).replaceFirst(/^0+(?=.)/, '')
+                int c = nx.length() != ny.length() ? Integer.compare(nx.length(), ny.length()) : nx.compareTo(ny)
+                if (c != 0) return c
+                i = ei; j = ej
+            } else {
+                if (cx != cy) return Character.compare(cx, cy)
+                i++; j++
+            }
+        }
+        int c = Integer.compare(x.length() - i, y.length() - j)
+        c != 0 ? c : x.compareTo(y)
     }
 
     /** Phase 498 — a field's entry value its shadowing parameter's copy overwrites ({@code this$count}) as the source

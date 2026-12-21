@@ -1309,14 +1309,21 @@ class Z3Session implements SmtSession {
      * everything is filtered out, the caller falls back to auto-patterns.
      */
     private static boolean containsForbiddenPattern(Expr e) {
+        containsForbiddenPattern(e, new HashSet<Integer>())
+    }
+
+    // A term is a DAG: an array after sixteen unrolled swaps shares each earlier store many times over, and a walk
+    // without `seen` visited it as a tree, exponentially (a witness search never got out of it). A subterm already
+    // walked found nothing, so it is skipped; Z3's AST id is unique per term within a context.
+    private static boolean containsForbiddenPattern(Expr e, Set<Integer> seen) {
         if (e == null) return false
         if (e.isITE() || e.isAnd() || e.isOr() || e.isNot() || e.isImplies() ||
             e.isAdd() || e.isSub() || e.isMul() || e.isDiv() || e.isModulus()) {
             return true
         }
-        if (e.isApp()) {
+        if (e.isApp() && seen.add(e.getId())) {
             for (Expr a : e.getArgs()) {
-                if (containsForbiddenPattern(a)) return true
+                if (containsForbiddenPattern(a, seen)) return true
             }
         }
         false
@@ -1324,12 +1331,16 @@ class Z3Session implements SmtSession {
 
     /** True if {@code term} contains any of the {@code vars} as a subterm. */
     private static boolean mentions(Expr term, Expr[] vars) {
+        mentions(term, vars, new HashSet<Integer>())
+    }
+
+    private static boolean mentions(Expr term, Expr[] vars, Set<Integer> seen) {
         for (Expr v : vars) {
             if (term.equals(v)) return true
         }
-        if (term.isApp()) {
+        if (term.isApp() && seen.add(term.getId())) {
             for (Expr a : term.getArgs()) {
-                if (mentions(a, vars)) return true
+                if (mentions(a, vars, seen)) return true
             }
         }
         false

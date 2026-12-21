@@ -21,13 +21,13 @@ import static cases.CaseDsl.*
  * 'P464 a failing call through a loop with no invariant' — Phase 461 checks a call inside a loop with no @Invariant at
  * an arbitrary iteration, and a refutation there named no failing call (the state may be one no run reaches). The
  * call is now sought along the exact runs from entry, as Phase 371 seeks one for the loop's other obligations: the
- * statements before the loop, the loop's first iterations (up to eight), then the body up to the call. The first run
+ * statements before the loop, the loop's first iterations (up to sixteen), then the body up to the call. The first run
  * that fails is the call shown; with none, the note stays.
  */
 class G505_p464_in_loop_call_witness {
 
     /** The one-line capability description for this group — harvested into catalog.json (see Harvester). */
-    static final String DESCRIPTION = "Phase 464: a call refuted inside a loop with no @Invariant names a failing call when a run from entry through the loop's first eight iterations reaches the failure (`g(i)` needing `i != 3` fails on f(4)); with none, the note says no run is known to get there."
+    static final String DESCRIPTION = "Phase 464: a call refuted inside a loop with no @Invariant names a failing call when a run from entry through the loop's first sixteen iterations reaches the failure (`g(i)` needing `i != 3` fails on f(4)); with none, the note says no run is known to get there."
 
     static final String NOTE = 'no failing call: the call is inside a loop with no @Invariant'
 
@@ -104,13 +104,13 @@ class G505_p464_in_loop_call_witness {
                         static void g(int i) { }
                     }''')],
 
-        [group: "P464 a failing call through a loop with no invariant", name: "past the eighth iteration", expect: ['Cannot prove precondition of g', NOTE], refute: 'fails on',
+        [group: "P464 a failing call through a loop with no invariant", name: "past the sixteenth iteration", expect: ['Cannot prove precondition of g', NOTE], refute: 'fails on',
          src: tc('''class A {
                         static void f(int n) {
                             int i = 0
                             while (i < n) { g(i); i++ }
                         }
-                        @Requires({ i != 10 })
+                        @Requires({ i != 18 })
                         static void g(int i) { }
                     }''')],
 

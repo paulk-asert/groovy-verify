@@ -20,14 +20,14 @@ import static cases.CaseDsl.*
 /**
  * 'P371 loop repros' — an obligation in a loop is checked at an arbitrary iteration (the invariant's, or for an
  * unannotated loop a summary's), so its model needn't be reachable: `fails on: f(0, 0)` for a body `n = 0` never
- * enters. A refutation's call is now sought along exact paths from entry, the first eight iterations of each loop on
+ * enters. A refutation's call is now sought along exact paths from entry, the first sixteen iterations of each loop on
  * the way, and withheld with a note when none gets there. And a soundness hole found doing it: an unannotated loop's
  * body was checked in the state BEFORE the loop, so a divisor or index the loop changes was proved from its first value.
  */
 class G415_p371_loop_repros {
 
     /** The one-line capability description for this group — harvested into catalog.json (see Harvester). */
-    static final String DESCRIPTION = 'Phase 371: a loop obligation\'s failing call is a run from entry (the first eight iterations of each loop on the way, earlier and nested loops unrolled too), else withheld with a note; and an unannotated loop\'s body is checked with what the loop writes havocked and its guard holding, not in the state before it.'
+    static final String DESCRIPTION = 'Phase 371: a loop obligation\'s failing call is a run from entry (the first sixteen iterations of each loop on the way, earlier and nested loops unrolled too), else withheld with a note; and an unannotated loop\'s body is checked with what the loop writes havocked and its guard holding, not in the state before it.'
 
     static final List<Map> CASES = [
 
@@ -147,9 +147,9 @@ class G415_p371_loop_repros {
                         }
                     }''')],
 
-        // The boundary: a failure first reached on the tenth iteration keeps its warning, without a call (before, the
-        // invariant's model happened to give f(10), which does fail; one past the search is withheld, right or not).
-        [group: "P371 loop repros", name: "a failure past the eighth iteration",
+        // The boundary: a failure first reached on the eighteenth iteration keeps its warning, without a call (one
+        // past the search is withheld, whether or not the invariant's model happens to name a call that fails).
+        [group: "P371 loop repros", name: "a failure past the sixteenth iteration",
          expect: ["Possible ArithmeticException: Division by zero", "no failing call"], refute: "fails on",
          src: tc('''class A {
                         @Requires({ n >= 0 })
@@ -157,7 +157,7 @@ class G415_p371_loop_repros {
                             int s = 0
                             int i = 0
                             @Invariant({ 0 <= i && i <= n })
-                            while (i < n) { s = 100.intdiv(i - 9); i = i + 1 }
+                            while (i < n) { s = 100.intdiv(i - 17); i = i + 1 }
                             s
                         }
                     }''')],

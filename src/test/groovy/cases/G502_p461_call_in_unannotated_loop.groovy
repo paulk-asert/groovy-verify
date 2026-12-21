@@ -28,7 +28,7 @@ import static cases.CaseDsl.*
 class G502_p461_call_in_unannotated_loop {
 
     /** The one-line capability description for this group — harvested into catalog.json (see Harvester). */
-    static final String DESCRIPTION = "Phase 461 (soundness): a call's @Requires inside a loop with no @Invariant is checked at an arbitrary iteration — the loop's init, its writes unknown, its guard holding — where it was checked before the loop (a `while`'s counter pinned to its first value, so a precondition broken on a later iteration passed); a refutation there names the failing call found along a run of the loop's first eight iterations (Phase 464), or none."
+    static final String DESCRIPTION = "Phase 461 (soundness): a call's @Requires inside a loop with no @Invariant is checked at an arbitrary iteration — the loop's init, its writes unknown, its guard holding — where it was checked before the loop (a `while`'s counter pinned to its first value, so a precondition broken on a later iteration passed); a refutation there names the failing call found along a run of the loop's first sixteen iterations (Phase 464), or none."
 
     static final String NOTE = 'no failing call: the call is inside a loop with no @Invariant'
 

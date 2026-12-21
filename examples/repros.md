@@ -58,7 +58,7 @@ Every run returns `n`, so there is no failing call to show — and the note says
 <!-- doclint:diagnostic p385-post-loop-call/a-weak-invariant-s-refutation-shows-no-call -->
 ```
 [Static type checking] - Cannot prove postcondition of f holds on this return path … no failing call: the failure
-is in a state the loop's invariant allows when it exits, not one reached from entry, and no run of its first eight
+is in a state the loop's invariant allows when it exits, not one reached from entry, and no run of its first sixteen
 iterations gets there (the invariant may be too weak for the postcondition)
 ```
 
@@ -107,7 +107,7 @@ class A {
 ```
 [Static type checking] - Cannot prove loop invariant is preserved by the loop body in f … no failing call: the
 invariant is broken from a state it allows at an iteration's start, not one reached from entry, and no run of the
-loop's first eight iterations breaks it (it may hold on every run without being inductive: strengthen it)
+loop's first sixteen iterations breaks it (it may hold on every run without being inductive: strengthen it)
 ```
 
 The fix is to say what the loop actually keeps — `x == i`. Where the invariant really is broken, the call is the first
@@ -418,6 +418,6 @@ class A {
 | at an exit inside the loop | a `break` or `return` inside the loop, from a state its invariant allows | strengthen the invariant |
 
 The search is bounded: the shortest runs first, then runs spread across the iterations of nested loops; a failure that
-needs more than eight iterations of a loop, or loops with unrelated bounds, can fall outside it, and its call is
+needs more than sixteen iterations of a loop, or loops with unrelated bounds, can fall outside it, and its call is
 withheld rather than found. A withheld call never means the check passed — the
 warning stands; only the call is missing.
