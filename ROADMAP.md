@@ -23278,6 +23278,14 @@ Open: the preconditions of calls written in a method's own `@Requires`/`@Ensures
 precondition; `@Requires({ tri(k) >= 0 })` compiles cleanly); a guarded function whose body doesn't fold (a loop) still
 has no term in a contract; mutual recursion.
 
+## Groovy 6.0.2 adopted (after Phase 558)
+
+The pin moved from `6.0.2-SNAPSHOT` to the released `6.0.2` on Maven Central; the ASF snapshot repository is out of
+`build.gradle`, `examples-dsl` and `ci/consumer-smoke` (a commented line stays in the first two for snapshot testing). No
+code or case changes. On the release: `verify` 5,110 passed, 0 failed (22,428 solver checks, 40 UNKNOWN); `docLint` 0
+drift; `check` with `VERIFY_Z3_TIMEOUT_MS=8000`, 5,235 tests, 0 failures (23,118 checks, 38 UNKNOWN); the consumer smoke
+on JDK 17 green against a private Maven repository. groovy-verify's own version is still `0.1.0-SNAPSHOT`.
+
 ## Perf ceilings re-based (after Phase 542)
 
 The JUnit `test` run (the only place `PerfBudget` is asserted) passed at Phase 542 at 20,961 solver checks / 13,171

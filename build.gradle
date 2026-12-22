@@ -60,7 +60,7 @@ tasks.named('rat') {
 }
 
 // Everything this project needs from Groovy 6 has been on Central since the 6.0.0-beta-1 release
-// (the build tracks 6.0.2-SNAPSHOT, ahead of that release): the
+// (the build tracks 6.0.2): the
 // 6.0.0-alpha-2 surface — static @Ensures, method-level @Decreases (GROOVY-12060), nested closures in
 // contract conditions including @Ensures (GROOVY-12059 — enables the `any` / membership existential
 // surface), the native primitive `int[]` GDK `isSorted()` overload the sortedness idiom
@@ -72,16 +72,12 @@ tasks.named('rat') {
 // (GROOVY-12135), the @Requires `woven`/`direct` members (GROOVY-12136), and the loop-contract
 // firing-point / implicit-return / cached-constant fixes (GROOVY-12128/12129/12130). So the build is
 // self-contained: no hand-built Groovy in mavenLocal. (A Groovy core dev testing a *local* patch can
-// add mavenLocal() above. The ASF snapshot repo below serves the snapshot gradle.properties pins; if a
-// freshly-published one looks stale, `--refresh-dependencies`. Back on a release, drop the repo.)
+// add mavenLocal() above. To ride upstream changes ahead of the next release, switch groovyVersion in
+// gradle.properties to a snapshot (or -PgroovyVersion=… for a one-off) and re-enable the ASF
+// snapshot repo below; if a freshly-published snapshot looks stale, `--refresh-dependencies`.)
 repositories {
     mavenCentral()
-    // the ASF snapshots, for Groovy only: groovyVersion is a 6.0.2 snapshot (drop this when it is a release again)
-    maven {
-        url = 'https://repository.apache.org/content/repositories/snapshots'
-        content { includeGroup 'org.apache.groovy' }
-        mavenContent { snapshotsOnly() }
-    }
+    // maven { url = 'https://repository.apache.org/content/repositories/snapshots' }   // for snapshot testing
 }
 
 // groovyVersion comes from gradle.properties (shared with examples-dsl; -PgroovyVersion=… to override)

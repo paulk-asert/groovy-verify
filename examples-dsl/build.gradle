@@ -29,12 +29,7 @@ java {
 
 repositories {
     mavenCentral()
-    // the ASF snapshots, for Groovy only: groovyVersion is a 6.0.2 snapshot (drop this when it is a release again)
-    maven {
-        url = 'https://repository.apache.org/content/repositories/snapshots'
-        content { includeGroup 'org.apache.groovy' }
-        mavenContent { snapshotsOnly() }
-    }
+    // maven { url = 'https://repository.apache.org/content/repositories/snapshots' }   // for snapshot testing
 }
 
 dependencies {
