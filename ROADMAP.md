@@ -23286,6 +23286,32 @@ code or case changes. On the release: `verify` 5,110 passed, 0 failed (22,428 so
 drift; `check` with `VERIFY_Z3_TIMEOUT_MS=8000`, 5,235 tests, 0 failures (23,118 checks, 38 UNKNOWN); the consumer smoke
 on JDK 17 green against a private Maven repository. groovy-verify's own version is still `0.1.0-SNAPSHOT`.
 
+## Phase 559 — contract strength: inputs that reach a branch on an element  *(shipped — harness)*
+
+Run on the Rattle ports after Phase 558 (cold, 49 minutes), the harness gave the `result <= 300` bowling scorer 66
+mutants: 33 killed, 1 undecided, 8 weak and **24 same-on-inputs**. The exact-score scorer: 134 mutants, 122 killed, 12
+undecided (the two-second edge of Phase 558), none surviving. The Dekker step has no body to mutate.
+
+The 24 were not equivalent mutants. Only three sheets met the precondition (twenty-one 2s, twenty-one 0s, the solver's
+one), none with a strike or a spare, so a deleted strike line ran the same, and on a uniform sheet `rolls[i + 2]` for
+`rolls[i + 1]` reads the same number.
+
+**Fix.** `ContractStrength.derived`: for an `int[]` or `List<Integer>` parameter, inputs made from those that already
+meet `@Requires` (up to four: the solver's models, then the grid's). The values are the integer constants written in
+the source, each with its neighbours, and the int grid's, kept where the precondition accepts them in a base's first
+and last positions. Each base gives one variant per position and value, and 64 fills drawn from those values with a
+fixed seed. They run after the grid and the solver's models, so a difference is still shown on the plainest input that
+has one. Nothing is specific to bowling: a 10 in the source is tried as an element because it is written there.
+
+**Result.** The 300-cap scorer: 33 killed, 1 undecided, **32 weak, 0 same-on-inputs**, each survivor shown with a legal
+sheet it scores differently (17 s, the verifier's verdicts cached). `STRENGTH_CASES` narrows a run to the cases whose
+name contains it.
+
+**Shipped tests:** `ContractStrengthTest.inputsReachABranchOnAnElement`; fails with `derived` returning nothing.
+
+Open: the other port groups (LemmaScript, Dafny, HumanEval, OpenJML) not re-run with derived inputs; elements of other
+types (strings, nested lists) get none.
+
 ## Perf ceilings re-based (after Phase 542)
 
 The JUnit `test` run (the only place `PerfBudget` is asserted) passed at Phase 542 at 20,961 solver checks / 13,171

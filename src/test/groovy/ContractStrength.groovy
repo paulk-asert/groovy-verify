@@ -409,14 +409,77 @@ class ContractStrength {
             List<String> fromSolver = []
             try { fromSolver = models(src, mo.name) } catch (Throwable ignored) { }
             List<Map> inputs = []
+            int derivedCount = 0
             // the grid first, so a difference is shown on the plainest input that has one; then the solver's models,
-            // for what the grid misses
+            // for what the grid misses; then what is derived from those of either that meet @Requires (Phase 559)
             recvs.each { List r ->
-                product(grids, recvs.size() > 1 ? 750 : 3000).each { List args -> inputs << [recv: r, args: args] }
-                fromSolver.each { String m -> inputs << [recv: r, model: m] }
+                List<Map> plain = product(grids, recvs.size() > 1 ? 750 : 3000).collect { List args -> [recv: r, args: args] }
+                List<Map> models = fromSolver.collect { String m -> [recv: r, model: m] }
+                List<Map> more = []
+                try { more = derived(src, orig, mo, plain, models) } catch (Throwable ignored) { }
+                derivedCount += more.size()
+                inputs.addAll(plain); inputs.addAll(models); inputs.addAll(more)
             }
-            [inputs: inputs, solver: fromSolver.size(), noReceiver: recvs.isEmpty()]
+            [inputs: inputs, solver: fromSolver.size(), derived: derivedCount, noReceiver: recvs.isEmpty()]
         }
+    }
+
+    /** How many inputs meeting {@code @Requires} are varied, how many positions of each, and how many random fills. */
+    static final int DERIVE_BASES = 4, DERIVE_POSITIONS = 32, DERIVE_RANDOM = 64
+
+    /**
+     * Phase 559 — inputs derived from the ones that already meet {@code @Requires}, for an {@code int[]} or
+     * {@code List<Integer>} parameter. A seed built from the precondition is uniform (twenty-one 2s for a bowling
+     * sheet): it never reaches a branch on an element's value (a strike, {@code rolls[i] == 10}), and a mutant reading
+     * {@code a[i + 2]} for {@code a[i + 1]} sees the same number. The values tried are the integer constants written
+     * in the source, each with its neighbours, and the grid's; those are kept that the precondition accepts in a
+     * base's first and last positions. Each base then gives one variant per position and value, and
+     * {@link #DERIVE_RANDOM} fills drawn from those values with a fixed seed, so a run repeats. Nothing here is
+     * checked against {@code @Requires}: the comparison skips an input the original refuses.
+     */
+    static List<Map> derived(String src, Class orig, Method mo, List<Map> plain, List<Map> models) {
+        List<Integer> seqs = (0..<mo.parameterCount).findAll { int i ->
+            mo.parameterTypes[i] == int[] || (List.isAssignableFrom(mo.parameterTypes[i]) &&
+                mo.genericParameterTypes[i] instanceof ParameterizedType &&
+                ((ParameterizedType) mo.genericParameterTypes[i]).actualTypeArguments[0] == Integer)
+        }
+        if (!seqs) return []
+        Map<String, List> evaluated = evalModels(orig, models)
+        def meets = { Map input -> Map o = outcome(orig, mo, input, evaluated); !o.pre && !o.skip }
+        def elems = { v -> v instanceof int[] ? ((int[]) v).toList() : v instanceof List ? new ArrayList((List) v) : null }
+        def back = { List<Integer> xs, Class t -> t == int[] ? (xs as int[]) : new ArrayList<Integer>(xs) }
+        // the bases: argument lists that meet @Requires, the solver's first (they are the shaped ones), then the grid's
+        List<Map> bases = []
+        for (Map input : models + plain) {
+            if (bases.size() >= DERIVE_BASES) break
+            List args = input.model != null ? evaluated[input.model] : (List) input.args
+            if (args == null || args.size() != mo.parameterCount) continue
+            if (!seqs.any { int i -> elems(args[i]) }) continue
+            if (meets(input)) bases << [recv: input.recv, args: copy(args)]
+        }
+        Set<Integer> pool = new TreeSet<Integer>(INTS)
+        (src =~ /(?<![\w.])\d{1,6}(?![\w.])/).each { String d -> int c = d as int; pool.addAll([c - 1, c, c + 1]) }
+        List<Map> out = []
+        Set<String> seen = new HashSet<String>()
+        def add = { Map base, int i, List<Integer> xs ->
+            List args = copy((List) base.args)
+            args[i] = back(xs, mo.parameterTypes[i])
+            if (seen.add(norm(args).toString())) out << [recv: base.recv, args: args]
+        }
+        Random random = new Random(559)
+        bases.each { Map base ->
+            seqs.each { int i ->
+                List<Integer> xs = elems(((List) base.args)[i])
+                if (!xs) return
+                def with = { int at, int v -> List<Integer> ys = new ArrayList<Integer>(xs); ys[at] = v; ys }
+                def accepted = { List<Integer> ys -> List args = copy((List) base.args); args[i] = back(ys, mo.parameterTypes[i]); meets([recv: base.recv, args: args]) }
+                List<Integer> values = pool.findAll { int v -> accepted(with(0, v)) && accepted(with(xs.size() - 1, v)) } as List<Integer>
+                if (!values) return
+                (0..<Math.min(xs.size(), DERIVE_POSITIONS)).each { int at -> values.each { int v -> if (xs[at] != v) add(base, i, with(at, v)) } }
+                DERIVE_RANDOM.times { add(base, i, xs.collect { values[random.nextInt(values.size())] }) }
+            }
+        }
+        out
     }
 
     // ── run a survivor beside the original ────────────────────────────────────────────────────────────────────

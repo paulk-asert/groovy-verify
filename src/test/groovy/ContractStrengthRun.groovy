@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test
  * STRENGTH_GROUPS='LemmaScript port;Dafny port' STRENGTH_OUT=/path/report.txt \
  *     ./gradlew --no-daemon :test --tests ContractStrengthRun
  * </pre>
+ * STRENGTH_CASES narrows the groups to the cases whose name contains it.
  * Verdicts are cached under build/contract-strength/cache (STRENGTH_CACHE to move it, 'none' to turn it off), keyed
  * by the verifier's own classes, so only a verifier change recomputes them.
  */
@@ -36,6 +37,7 @@ class ContractStrengthRun {
         String out = System.getenv('STRENGTH_OUT')
         Assumptions.assumeTrue(out != null, 'set STRENGTH_OUT to run the contract-strength harness')
         List<String> groups = (System.getenv('STRENGTH_GROUPS') ?: 'LemmaScript port').split(';')*.trim()
+        String only = System.getenv('STRENGTH_CASES')   // a substring of the case names to run, all when unset
         String cacheEnv = System.getenv('STRENGTH_CACHE')
         File cacheDir = cacheEnv == 'none' ? null : new File(cacheEnv ?: 'build/contract-strength/cache')
 
@@ -47,7 +49,8 @@ class ContractStrengthRun {
         long t0 = System.currentTimeMillis()
 
         def cases = VerifyHarness.CASES.findAll { Map c ->
-            c.group in groups && c.ok == true && !c.extraSources && c.src instanceof String && c.src.contains('@Ensures')
+            c.group in groups && c.ok == true && !c.extraSources && c.src instanceof String && c.src.contains('@Ensures') &&
+                (only == null || ((String) c.name).contains(only))
         }
         report << "Contract strength: ${cases.size()} verified cases with an @Ensures, groups ${groups}\n"
         cases.each { Map c ->

@@ -131,6 +131,29 @@ class ContractStrengthTest {
     }
 
     @Test
+    void inputsReachABranchOnAnElement() {
+        // a bowling sheet in small: the precondition's seed is uniform, so it never has a 10 first, and where it did,
+        // a[1] and a[2] would be the same number
+        String src = tc('''class C {
+            @Requires({ a.length >= 6 && (0..<a.length).every { a[it] >= 0 && a[it] <= 10 } })
+            @Ensures({ result >= 0 && result <= 20 })
+            static int first(int[] a) {
+                if (a[0] == 10) return a[1] + a[2]
+                return a[0]
+            }
+        }''')
+        Map site = ContractStrength.sites(src).find { it.desc == 'constant 2 → 1' }
+        Map r = ContractStrength.judge(src, site)
+        assert r.verdict == 'weak', r                         // was same-on-inputs: no input took the branch
+        assert r.detail =~ /^first\(\[10, /, r               // shown on a sheet whose first roll is 10
+        // every derived input is one the original accepts or the comparison skips; none is outside the pool
+        Class c = ContractStrength.load(src, 'first')
+        def m = c.declaredMethods.find { it.name == 'first' }
+        Map in = ContractStrength.inputsFor(src, c, m)
+        assert in.derived > 0 && in.inputs.any { it.args && ((int[]) it.args[0]).toList().toSet().size() > 2 }, in.derived
+    }
+
+    @Test
     void aReceiverIsBuiltThroughItsConstructor() {
         String src = tc('''class Counter {
             int count = 0
