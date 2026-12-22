@@ -127,6 +127,8 @@ class ContractExpansionTransform implements ASTTransformation {
      * transforms inject invariant asserts into the live loop body.
      */
     static final String LOOP_SPEC_KEY = 'verification.loopSpec'
+    /** Phase 558 — on a loop invariant re-parsed from source: the {@code @Invariant} closure it was read from. */
+    static final String INVARIANT_CLOSURE_KEY = 'verification.invariantClosure'
     /** Phase 345 — why an annotated-looking loop got no {@link #LOOP_SPEC_KEY}, for the loud skip's message. */
     static final String LOOP_SKIP_KEY = 'verification.loopSkip'
 
@@ -1241,6 +1243,8 @@ class ContractExpansionTransform implements ASTTransformation {
                 reparse(captureSource((ClosureExpression) value, source)), mn)
             List<Expression> exprs = reparsed != null ? [reparsed] :
                                      closureBoolExprs((ClosureExpression) value)
+            // Phase 558 — the annotation's own closure, so a call type-checked there is found in the re-parse
+            if (reparsed != null) reparsed.putNodeMetaData(INVARIANT_CLOSURE_KEY, value)
             if (simple == 'Invariant') invariants.addAll(exprs)
             else if (!exprs.isEmpty()) variant = exprs.get(0)
             // Capture only — leave the closure intact. groovy-contracts generates

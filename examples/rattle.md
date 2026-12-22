@@ -120,6 +120,89 @@ Padding to 21 is a cruder precondition than "a complete game". The precise one d
 were, which a contract over the array alone can't state simply. The padded form is what a scorer reading a fixed
 sheet would actually use.
 
+## Bowling: the exact score
+
+"At most 300" is a weak contract: a scorer that returns 0 meets it. Rattle's stronger one says what the score *is*.
+Its specification is a function in AnTT, recursive over the frames left to play, and the contract is
+`result ≡ specs.game rolls.now`. Here the specification is an ordinary Groovy method, with a contract of its own:
+
+<!-- doclint:case rattle-port/bowling-score-is-exact -->
+```groovy
+/** What the next `left` frames score, if the first of them starts at roll i. */
+@Pure
+@Requires({ 0 <= left && left <= 10 && 0 <= i && i + 2 * left + 1 <= rolls.length })
+@Ensures({ result == (left == 0 ? 0 :
+    rolls[i] == 10 ? 10 + rolls[i + 1] + rolls[i + 2] + frames(left - 1, rolls, i + 1) :
+    rolls[i] + rolls[i + 1] == 10 ? 10 + rolls[i + 2] + frames(left - 1, rolls, i + 2) :
+    rolls[i] + rolls[i + 1] + frames(left - 1, rolls, i + 2)) })
+@Decreases({ left })
+static int frames(int left, int[] rolls, int i) {
+    if (left == 0) return 0
+    if (rolls[i] == 10) return 10 + rolls[i + 1] + rolls[i + 2] + frames(left - 1, rolls, i + 1)
+    if (rolls[i] + rolls[i + 1] == 10) return 10 + rolls[i + 2] + frames(left - 1, rolls, i + 2)
+    return rolls[i] + rolls[i + 1] + frames(left - 1, rolls, i + 2)
+}
+
+@Requires({ rolls.length >= 21 && (0..<rolls.length).every { rolls[it] >= 0 && rolls[it] <= 10 } })
+@Ensures({ result == frames(10, rolls, 0) })
+static int score(int[] rolls) {
+    int total = 0
+    int i = 0
+    int frame = 0
+    @Invariant({ 0 <= frame && frame <= 10 && frame <= i && i <= 2 * frame })
+    @Invariant({ total + frames(10 - frame, rolls, i) == frames(10, rolls, 0) })
+    @Decreases({ 10 - frame })
+    while (frame < 10) {
+        if (rolls[i] == 10) {
+            total = total + 10 + rolls[i + 1] + rolls[i + 2]
+            i = i + 1
+        } else if (rolls[i] + rolls[i + 1] == 10) {
+            total = total + 10 + rolls[i + 2]
+            i = i + 2
+        } else {
+            total = total + rolls[i] + rolls[i + 1]
+            i = i + 2
+        }
+        frame = frame + 1
+    }
+    return total
+}
+```
+
+`frames` is proved like any other method: its `@Requires` keeps every read on the sheet, its `@Decreases` ends the
+recursion, and its `@Ensures` restates the body as one expression. Because it is `@Pure`, it is also vocabulary for
+other contracts. The scorer's second invariant is the one Rattle's proof carries, word for word: the total so far,
+plus what the frames still to play score, is the game. One iteration peels one frame off `frames(10 - frame, rolls, i)`,
+and at `frame == 10` nothing is left, so `total` is the game.
+
+A function with a precondition means something only where the precondition holds, so that is the only place the
+verifier knows anything about it: `frames(left, rolls, i)` equals its body when its `@Requires` is met, and is an
+unknown number otherwise. A call written in an `@Invariant` is checked against that precondition too, at an
+arbitrary iteration, under the invariants written before it. Here the first invariant's `i <= 2 * frame` is what
+keeps `frames(10 - frame, rolls, i)` on a sheet of 21.
+
+Rattle's two broken variants are rejected here as well. A scorer whose body is `return 0`, which the 300 cap accepts,
+comes back with a sheet it gets wrong:
+
+<!-- doclint:diagnostic rattle-port/bowling-score-is-exact-a-scorer-returning-0-refutes -->
+```
+[Static type checking] - Cannot prove postcondition of score holds on this return path
+    ensured: (result == this.frames(10, rolls, 0))
+    counterexample: rolls…
+    fails on: score([…] as int[])
+```
+
+A spare that takes its bonus from its own second roll, `rolls[i + 1]`, instead of the roll after, doesn't keep the
+second invariant. Finding a sheet that shows it takes the solver between one and two seconds of its two-second
+budget, so the report is either the failing sheet or "could not decide"; it is never a proof.
+
+With groovy-contracts' runtime checks on, the same class scores Rattle's four sheets, padded, as 167, 300, 133 and
+110, the values Rattle's proof computes from its specification.
+
+What differs is what stands behind the claim. Rattle's `exact` verdict covers the machine code that runs.
+groovy-verify's covers the Groovy source, over mathematical integers unless `@CheckOverflow` is on, and trusts the
+compiler and the JVM below it.
+
 ## Dekker's lock, the first step
 
 Rattle's [`dekker`](https://github.com/anthropics/rattle/tree/main/rattle/tests/programs/dekker) program runs the

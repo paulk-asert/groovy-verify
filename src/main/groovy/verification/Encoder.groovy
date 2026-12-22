@@ -9680,6 +9680,10 @@ class Encoder implements TheoryApi {
         if (v != null) return session.intLit(v)
 
         PureEvaluator.Call c = pureEvaluator.callInfo(e)
+        // Phase 558 — or a contracted @Pure function (`frames(left, rolls, i)` under a @Requires): the same shared
+        // term, defined by its body where its @Requires holds. Before, such a call was no term at all, and a contract
+        // naming it was outside the fragment
+        if (c == null) c = pureEvaluator.guardedCallInfo(e)
         if (c == null) {
             // Phase 401 — inside a pure helper's body a CONTRACTED call (no pure function itself) is its @Ensures'
             // value (`viaLiteral() { isqrt(5) }`): the body failed to translate, so the helper's own symbol was left
@@ -9747,12 +9751,19 @@ class Encoder implements TheoryApi {
         // depth *as equations* over the shared symbol — making the definition visible across a lemma boundary
         // (Phase 8a, the recursive-defs-in-contracts upgrade). When fuel runs out, or the body is un-encodable,
         // f#(args) is left fully uninterpreted — a sound over-approximation.
-        if (unfoldDepth > 0 && definedCalls.add(fSharp)) {
+        // Phase 558 — a guarded function's equation holds where its @Requires does. Outside it the body may throw, or
+        // recurse without end (its measure is proved under the @Requires only): an equation asserted there could be
+        // unsatisfiable, and prove anything. A guard that doesn't translate leaves the term undefined.
+        Object[] guardSpec = c.guarded ? pureEvaluator.guardOf(c) : null
+        Object guard = guardSpec == null ? null : translateInstantiated((Expression) guardSpec[1], (List<String>) guardSpec[0], c.args)
+        boolean definable = guardSpec == null || guard != null
+        if (definable && unfoldDepth > 0 && definedCalls.add(fSharp)) {
             List<Expression> loopFacts = new ArrayList<Expression>()
             Expression body = pureEvaluator.unfoldBody(c, loopFacts)
             if (body != null) {
                 int prev = unfoldDepth
                 unfoldDepth = prev - 1
+                if (guard != null) session.pushAssertGuard(guard)
                 try {
                     // Phase 211 — a String-valued body translates in the String sort (its ternary
                     // branches are String terms); other ranges keep the historic natural translation.
@@ -9772,6 +9783,7 @@ class Encoder implements TheoryApi {
                         if (fh != null) session.assertExpr(fh)
                     }
                 } finally {
+                    if (guard != null) session.popAssertGuard()
                     unfoldDepth = prev
                 }
             }

@@ -1648,6 +1648,9 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
     static final String IN_LOOP_CALL_NOTE = 'no failing call: the call is inside a loop with no @Invariant, so it is ' +
         'checked at an arbitrary iteration, with what the loop writes unknown, and no run is known to get there (an ' +
         '@Invariant saying what holds at each iteration would be assumed instead)'
+    /** Phase 558 — a call written in a loop's @Invariant: checked at an arbitrary iteration, under the invariants before it */
+    static final String INVARIANT_CALL_NOTE = 'no failing call: the call is in a loop @Invariant, so it is checked at an ' +
+        'arbitrary iteration, under the invariants written before it, and no run is known to get there'
     static final String LOOP_CALL_NOTE = 'no failing call: the failure is at a loop iteration the check reaches through ' +
         'the loop\'s summary, not from entry, and no run of its first sixteen iterations gets there, so no call is known ' +
         'to fail (it may not be reachable)'
@@ -21724,6 +21727,112 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
         found[0]
     }
 
+    /**
+     * Phase 558 — {@code callExpr} as a call written in a loop's {@code @Invariant}: {@code [loop, k, guards]}, where the
+     * call is in the loop's k-th invariant and {@code guards} are the {@code [condition, positive]} operands it is
+     * evaluated under there ({@link #guardsWithin}). The invariant the verifier reads is a re-parse of the annotation, not
+     * the node type-checked: the call is found in the annotation's closure, then by its ordinal in the re-parse. Null for any other call, and for a for-in or do-while
+     * loop, whose invariant is evaluated with the body's first writes made.
+     */
+    private Object[] loopInvariantCall(Expression callExpr) {
+        Statement body = (Statement) currentMethod.getNodeMetaData(ContractExpansionTransform.ORIGINAL_BODY_KEY) ?: currentMethod.code
+        if (body == null || !(callExpr instanceof MethodCall)) return null
+        final String name = ((MethodCall) callExpr).methodAsString
+        final Object[][] found = new Object[1][]
+        body.visit(new CodeVisitorSupport() {
+            void loop(Statement l) {
+                LoopSpec spec = (LoopSpec) l.getNodeMetaData(ContractExpansionTransform.LOOP_SPEC_KEY)
+                if (found[0] != null || spec == null || spec.forInVar != null || spec.isDoWhile || spec.fromEach) return
+                for (int k = 0; k < spec.invariants.size() && found[0] == null; k++) {
+                    Expression inv = spec.invariants.get(k)
+                    Object live = inv.getNodeMetaData(ContractExpansionTransform.INVARIANT_CLOSURE_KEY)
+                    if (!(live instanceof ClosureExpression) || ((ClosureExpression) live).code == null) continue
+                    // the n-th call of that name in the annotation is the n-th in its re-parse
+                    List<Expression> typed = callsNamed(((ClosureExpression) live).code, name)
+                    List<Expression> read = callsNamed(inv, name)
+                    int n = typed.findIndexOf { Expression c -> c.is(callExpr) ||
+                        (c.lineNumber == callExpr.lineNumber && c.columnNumber == callExpr.columnNumber) }
+                    final Expression[] hit = new Expression[1]
+                    if (n >= 0 && typed.size() == read.size()) hit[0] = read.get(n)
+                    if (hit[0] == null) continue
+                    List<Object[]> guards = new ArrayList<Object[]>()
+                    guardsWithin(inv, hit[0], guards)
+                    found[0] = [l, k, guards] as Object[]
+                }
+            }
+            @Override void visitWhileLoop(WhileStatement w) { loop(w); super.visitWhileLoop(w) }
+            @Override void visitForLoop(ForStatement f) { loop(f); super.visitForLoop(f) }
+        })
+        found[0]
+    }
+
+    /** Phase 558 — the calls of a method named {@code name} under {@code root}, in the order they are visited. */
+    private static List<Expression> callsNamed(ASTNode root, String name) {
+        List<Expression> out = new ArrayList<Expression>()
+        root.visit(new CodeVisitorSupport() {
+            @Override void visitMethodCallExpression(MethodCallExpression c) {
+                if (c.methodAsString == name) out.add(c)
+                super.visitMethodCallExpression(c)
+            }
+            @Override void visitStaticMethodCallExpression(StaticMethodCallExpression c) {
+                if (c.method == name) out.add(c)
+                super.visitStaticMethodCallExpression(c)
+            }
+        })
+        out
+    }
+
+    /** Phase 558 — the operands {@code target} is evaluated under inside {@code e}: the left of an {@code &&} or
+     *  {@code ==>} (true), of an {@code ||} (false), a ternary's condition (true or false by branch). True when
+     *  {@code target} is in {@code e}. */
+    private static boolean guardsWithin(Expression e, Expression target, List<Object[]> out) {
+        if (e == null) return false
+        if (e.is(target)) return true
+        if (e instanceof BinaryExpression) {
+            BinaryExpression be = (BinaryExpression) e
+            int t = be.operation.type
+            if (t == Types.LOGICAL_AND || t == Types.LOGICAL_OR || be.operation.text == '==>') {
+                if (guardsWithin(be.leftExpression, target, out)) return true
+                int mark = out.size()
+                out.add([be.leftExpression, t != Types.LOGICAL_OR] as Object[])
+                if (guardsWithin(be.rightExpression, target, out)) return true
+                while (out.size() > mark) out.remove(out.size() - 1)
+                return false
+            }
+        }
+        if (e instanceof TernaryExpression && !(e instanceof ElvisOperatorExpression)) {
+            TernaryExpression te = (TernaryExpression) e
+            if (guardsWithin(te.booleanExpression, target, out)) return true
+            int mark = out.size()
+            out.add([te.booleanExpression, true] as Object[])
+            if (guardsWithin(te.trueExpression, target, out)) return true
+            out.set(mark, [te.booleanExpression, false] as Object[])
+            if (guardsWithin(te.falseExpression, target, out)) return true
+            while (out.size() > mark) out.remove(out.size() - 1)
+            return false
+        }
+        // any other node: the target directly under it, or inside a guarding operator further down
+        final boolean[] in = [false] as boolean[]
+        final List<Expression> kids = new ArrayList<Expression>()
+        final Expression self = e
+        e.visit(new CodeVisitorSupport() {
+            @Override void visitBinaryExpression(BinaryExpression x) { if (x.is(self)) super.visitBinaryExpression(x) else kids.add(x) }
+            @Override void visitTernaryExpression(TernaryExpression x) { kids.add(x) }
+            @Override void visitShortTernaryExpression(ElvisOperatorExpression x) { if (x.is(self)) super.visitShortTernaryExpression(x) else kids.add(x) }
+            @Override void visitMethodCallExpression(MethodCallExpression x) {
+                if (x.is(target)) in[0] = true
+                super.visitMethodCallExpression(x)
+            }
+            @Override void visitStaticMethodCallExpression(StaticMethodCallExpression x) {
+                if (x.is(target)) in[0] = true
+                super.visitStaticMethodCallExpression(x)
+            }
+        })
+        if (in[0]) return true
+        for (Expression k : kids) if (guardsWithin(k, target, out)) return true
+        false
+    }
+
     /** Phase 376 — the location an actual argument names: a variable, or {@code this.f} (the field {@code f}). */
     private static String namedLocation(Expression e) {
         if (e instanceof VariableExpression) return ((VariableExpression) e).name
@@ -21801,6 +21910,7 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
             boolean handledInLoop = false
             boolean throughLoop = false
             boolean inClosure = false   // Phase 544 — the call is inside a closure: its failing call is withheld
+            boolean inInvariant = false   // Phase 558 — the call is in a loop's @Invariant: likewise
             // Phase 462 — the conditions the replayed prefix assumes where the path passes them (see collectPrefix)
             Set<String> branchFacts = new HashSet<String>()
             List<Statement> replayed = new ArrayList<Statement>()
@@ -21827,6 +21937,44 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
                 if (!exact) return
                 exactStatus = null
                 handledInLoop = true
+            }
+            // Phase 558 — the call is written in a loop's @Invariant (`total + frames(10 - frame, rolls, i) == …`): it runs
+            // wherever the invariant is evaluated (as each iteration begins), so its precondition is checked at an arbitrary
+            // iteration, under the guard, the invariants written before it and the short-circuit operands around it. (It was checked as a call
+            // after an unannotated loop: everything the loop writes unknown, no invariant assumed.)
+            Object[] invCall = (exactPath == null && currentMethod != null && callExpr.lineNumber > 0) ? loopInvariantCall(callExpr) : null
+            if (invCall != null) {
+                Statement loop = (Statement) invCall[0]
+                LoopSpec spec = (LoopSpec) loop.getNodeMetaData(ContractExpansionTransform.LOOP_SPEC_KEY)
+                List<Statement> outer = encBody == null ? Collections.<Statement> emptyList() :
+                    prefixStatements(encBody, loop.lineNumber, loop.columnNumber, loop)
+                labelSummaries(outer)
+                try {
+                    replayPrefix(outer, enc, session)
+                } catch (Throwable ignored) {
+                }
+                havocLoop(loop, enc)
+                replayed.addAll(outer); replayed.add(loop)
+                for (Statement st : outer) {
+                    if (st.getNodeMetaData(BRANCH_FACT_KEY) != null) branchFacts.add((String) st.getNodeMetaData(BRANCH_FACT_KEY))
+                }
+                int at = (int) invCall[1]
+                for (int k = 0; k < at; k++) {
+                    Object h = enc.translate(spec.invariants.get(k))
+                    if (h != null) session.assertExpr(h)
+                }
+                // groovy-contracts evaluates a loop's invariant as an iteration begins: the guard holds there
+                if (spec.guard != null) {
+                    Object g = enc.translate(spec.guard)
+                    if (g != null) session.assertExpr(g)
+                }
+                for (Object[] g : (List<Object[]>) invCall[2]) {
+                    Object h = enc.translate((Expression) g[0])
+                    if (h != null) session.assertExpr(((boolean) g[1]) ? h : session.not(h))
+                }
+                handledInLoop = true
+                inInvariant = true
+                encLoop = null
             }
             if (encLoop != null) {
                 LoopSpec spec = (LoopSpec) ((Statement) encLoop).getNodeMetaData(ContractExpansionTransform.LOOP_SPEC_KEY)
@@ -22145,6 +22293,7 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
             // 4. Check. Phase 461 — inside an unannotated loop the state is an arbitrary iteration's: the call withheld
             String prevNote = loopCallNote
             if (throughLoop) loopCallNote = IN_LOOP_CALL_NOTE
+            else if (inInvariant) loopCallNote = INVARIANT_CALL_NOTE
             String prevClosureNote = closureCallNote
             if (inClosure) closureCallNote = CLOSURE_CALL_NOTE
             // Phase 476 — a path through a condition it couldn't evaluate, or resting on a helper's unknown value: the
@@ -24623,6 +24772,14 @@ class VerifyChecker extends TypeCheckingExtension implements CheckerApi {
      * {@link ClassNode} at a downstream call site. The text is re-parsed
      * back into an {@link Expression} for the encoder.
      */
+    /** Phase 558 — {@code m}'s @Requires as an expression, for {@link PureEvaluator#guardOf}; null when it has none. */
+    static Expression requiresAstOf(MethodNode m) {
+        findRequires(m) != null ? contractAstFor(m, 'requires') : null
+    }
+
+    /** Phase 558 — does {@code m} declare a @Decreases? */
+    static boolean declaresDecreases(MethodNode m) { contractAstFor(m, 'decreases') != null }
+
     private static Expression contractAstFor(MethodNode m, String kind) {
         String text = findContractText(m, kind)
         // Normalise the fresh re-parse against m's signature (the one home for pre-resolution parse

@@ -22,7 +22,7 @@ import static cases.CaseDsl.*
 class G595_rattle_port {
 
     /** The one-line capability description for this group — harvested into catalog.json (see Harvester). */
-    static final String DESCRIPTION = 'Rattle\'s example programs ported to Groovy contracts — bowling_night\'s scorer (Rattle proves it safe with no contract, yet it panics on a sheet short of its bonus roll: here the index is an obligation, and a padded sheet proves both the indexing and score <= 300), and the first step of Dekker\'s lock as atomic steps over an invariant (at most one visit; checking before raising the flag refutes).'
+    static final String DESCRIPTION = 'Rattle\'s example programs ported to Groovy contracts — bowling_night\'s scorer (Rattle proves it safe with no contract, yet it panics on a sheet short of its bonus roll: here the index is an obligation, and a padded sheet proves both the indexing and score <= 300; and the exact score, against a recursive @Pure function of the frames left, which rejects a scorer returning 0 and one misreading a spare\'s bonus), and the first step of Dekker\'s lock as atomic steps over an invariant (at most one visit; checking before raising the flag refutes).'
 
     static final List<Map> CASES = [
         // ---------- tests/first_programs/bowling_night ----------
@@ -115,6 +115,122 @@ class G595_rattle_port {
                         }
                     }''')],
 
+        // The exact score (Phase 558). Rattle's `exact` crate states `result ≡ specs.game rolls.now`, the game written
+        // as a recursive function over the frames left. Here that function is `frames`, an ordinary @Pure method with its
+        // own contract: its @Requires keeps its reads on the sheet, its @Decreases ends the recursion. The scorer's loop
+        // invariant says the total so far plus what the frames left score is the game. Before Phase 558 a contracted
+        // function was no contract vocabulary, and both contracts were skipped as outside the fragment.
+        [group: 'Rattle port', name: 'bowling score is exact', ok: true,
+         src: tc('''class Bowling {
+                        /** What the next `left` frames score, if the first of them starts at roll i. */
+                        @Pure
+                        @Requires({ 0 <= left && left <= 10 && 0 <= i && i + 2 * left + 1 <= rolls.length })
+                        @Ensures({ result == (left == 0 ? 0 :
+                            rolls[i] == 10 ? 10 + rolls[i + 1] + rolls[i + 2] + frames(left - 1, rolls, i + 1) :
+                            rolls[i] + rolls[i + 1] == 10 ? 10 + rolls[i + 2] + frames(left - 1, rolls, i + 2) :
+                            rolls[i] + rolls[i + 1] + frames(left - 1, rolls, i + 2)) })
+                        @Decreases({ left })
+                        static int frames(int left, int[] rolls, int i) {
+                            if (left == 0) return 0
+                            if (rolls[i] == 10) return 10 + rolls[i + 1] + rolls[i + 2] + frames(left - 1, rolls, i + 1)
+                            if (rolls[i] + rolls[i + 1] == 10) return 10 + rolls[i + 2] + frames(left - 1, rolls, i + 2)
+                            return rolls[i] + rolls[i + 1] + frames(left - 1, rolls, i + 2)
+                        }
+
+                        @Requires({ rolls.length >= 21 && (0..<rolls.length).every { rolls[it] >= 0 && rolls[it] <= 10 } })
+                        @Ensures({ result == frames(10, rolls, 0) })
+                        static int score(int[] rolls) {
+                            int total = 0
+                            int i = 0
+                            int frame = 0
+                            @Invariant({ 0 <= frame && frame <= 10 && frame <= i && i <= 2 * frame })
+                            @Invariant({ total + frames(10 - frame, rolls, i) == frames(10, rolls, 0) })
+                            @Decreases({ 10 - frame })
+                            while (frame < 10) {
+                                if (rolls[i] == 10) {
+                                    total = total + 10 + rolls[i + 1] + rolls[i + 2]
+                                    i = i + 1
+                                } else if (rolls[i] + rolls[i + 1] == 10) {
+                                    total = total + 10 + rolls[i + 2]
+                                    i = i + 2
+                                } else {
+                                    total = total + rolls[i] + rolls[i + 1]
+                                    i = i + 2
+                                }
+                                frame = frame + 1
+                            }
+                            return total
+                        }
+                    }''')],
+        // Rattle's `zeroexact`: the same contract over a scorer that returns 0. The 300 cap admits it; the exact score doesn't.
+        [group: 'Rattle port', name: 'bowling score is exact: a scorer returning 0 refutes', expect: 'Cannot prove postcondition of score',
+         src: tc('''class Bowling {
+                        /** What the next `left` frames score, if the first of them starts at roll i. */
+                        @Pure
+                        @Requires({ 0 <= left && left <= 10 && 0 <= i && i + 2 * left + 1 <= rolls.length })
+                        @Ensures({ result == (left == 0 ? 0 :
+                            rolls[i] == 10 ? 10 + rolls[i + 1] + rolls[i + 2] + frames(left - 1, rolls, i + 1) :
+                            rolls[i] + rolls[i + 1] == 10 ? 10 + rolls[i + 2] + frames(left - 1, rolls, i + 2) :
+                            rolls[i] + rolls[i + 1] + frames(left - 1, rolls, i + 2)) })
+                        @Decreases({ left })
+                        static int frames(int left, int[] rolls, int i) {
+                            if (left == 0) return 0
+                            if (rolls[i] == 10) return 10 + rolls[i + 1] + rolls[i + 2] + frames(left - 1, rolls, i + 1)
+                            if (rolls[i] + rolls[i + 1] == 10) return 10 + rolls[i + 2] + frames(left - 1, rolls, i + 2)
+                            return rolls[i] + rolls[i + 1] + frames(left - 1, rolls, i + 2)
+                        }
+
+                        @Requires({ rolls.length >= 21 && (0..<rolls.length).every { rolls[it] >= 0 && rolls[it] <= 10 } })
+                        @Ensures({ result == frames(10, rolls, 0) })
+                        static int score(int[] rolls) {
+                            return 0
+                        }
+                    }''')],
+        // Rattle's `sparebug`: a spare's bonus read from its own second roll, not the roll after. The invariant isn't kept.
+        // A sheet that shows it takes the solver 1 to 2 seconds of its 2: refuted with the sheet, or undecided, never proved.
+        [group: 'Rattle port', name: 'bowling score is exact: a wrong spare bonus is rejected',
+         expectAny: ['Cannot prove loop invariant is preserved', 'Could not decide loop-invariant preservation'],
+         src: tc('''class Bowling {
+                        /** What the next `left` frames score, if the first of them starts at roll i. */
+                        @Pure
+                        @Requires({ 0 <= left && left <= 10 && 0 <= i && i + 2 * left + 1 <= rolls.length })
+                        @Ensures({ result == (left == 0 ? 0 :
+                            rolls[i] == 10 ? 10 + rolls[i + 1] + rolls[i + 2] + frames(left - 1, rolls, i + 1) :
+                            rolls[i] + rolls[i + 1] == 10 ? 10 + rolls[i + 2] + frames(left - 1, rolls, i + 2) :
+                            rolls[i] + rolls[i + 1] + frames(left - 1, rolls, i + 2)) })
+                        @Decreases({ left })
+                        static int frames(int left, int[] rolls, int i) {
+                            if (left == 0) return 0
+                            if (rolls[i] == 10) return 10 + rolls[i + 1] + rolls[i + 2] + frames(left - 1, rolls, i + 1)
+                            if (rolls[i] + rolls[i + 1] == 10) return 10 + rolls[i + 2] + frames(left - 1, rolls, i + 2)
+                            return rolls[i] + rolls[i + 1] + frames(left - 1, rolls, i + 2)
+                        }
+
+                        @Requires({ rolls.length >= 21 && (0..<rolls.length).every { rolls[it] >= 0 && rolls[it] <= 10 } })
+                        @Ensures({ result == frames(10, rolls, 0) })
+                        static int score(int[] rolls) {
+                            int total = 0
+                            int i = 0
+                            int frame = 0
+                            @Invariant({ 0 <= frame && frame <= 10 && frame <= i && i <= 2 * frame })
+                            @Invariant({ total + frames(10 - frame, rolls, i) == frames(10, rolls, 0) })
+                            @Decreases({ 10 - frame })
+                            while (frame < 10) {
+                                if (rolls[i] == 10) {
+                                    total = total + 10 + rolls[i + 1] + rolls[i + 2]
+                                    i = i + 1
+                                } else if (rolls[i] + rolls[i + 1] == 10) {
+                                    total = total + 10 + rolls[i + 1]
+                                    i = i + 2
+                                } else {
+                                    total = total + rolls[i] + rolls[i + 1]
+                                    i = i + 2
+                                }
+                                frame = frame + 1
+                            }
+                            return total
+                        }
+                    }''')],
         // ---------- tests/programs/dekker ----------
         // The first step of Dekker's lock: each of two threads raises its own flag, then visits only if the other's is
         // down. Rattle proves the real threads (SeqCst atomics) leave visits <= 1. groovy-verify doesn't check mutual

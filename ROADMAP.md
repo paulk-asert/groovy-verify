@@ -23230,6 +23230,54 @@ replay dropping quantifiers; the cap back at 8; the text sort.
 
 Open: a failure past the sixteenth iteration still shows no call.
 
+## Phase 558 — a contracted `@Pure` function is contract vocabulary  *(shipped — engine: pure functions; the Rattle exact score)*
+
+The Rattle blog post tried Rattle's exact contract here (`result == frames(10, rolls, 0)`, `frames` a recursive `@Pure`
+method with a `@Requires` keeping its reads on the sheet) and reported it outside the supported subset. Reproduced: three
+diagnostics, two of them loud skips.
+
+**Cause.** Only a contract-free method was a function to the encoder (Phase 8a's `PureEvaluator.resolve`). A contracted
+one was left to the inter-procedural path, which gives a call statement its `@Ensures` and has no term for a call inside
+a contract. The same scorer over a `frames` with no `@Requires` already proved; but then `frames` can't prove its own
+indexing.
+
+**Fix.** `PureEvaluator.guardedCallInfo`: a same-class method marked `@Pure`, writing nothing, whose body folds to an
+expression, and which has a `@Decreases` if it calls itself. `Encoder.translateCall` gives it the same shared symbol a
+contract-free function gets (state arguments included, Phase 469), and asserts `f(args) == body` **under the function's
+`@Requires` at those arguments**. Outside the precondition nothing is asserted: the body may throw there, or recurse
+without end (the measure is proved under the `@Requires` only), and an equation such as `f(n) == f(n) + 1` would prove
+anything. Not admitted: a method without `@Pure`, a recursive one without `@Decreases`, mutual recursion (no measure is
+checked across the cycle), a sibling class's function (the guard is read in the caller's scope).
+
+**A false alarm fixed on the way.** A call written in a loop `@Invariant` had its precondition checked as a call after an
+unannotated loop: everything the loop writes unknown, no invariant assumed (`frame (after a loop) = -1`). It is found
+through the annotation's own closure (`INVARIANT_CLOSURE_KEY`; the invariant the verifier reads is a re-parse) and
+checked at an arbitrary iteration, under the guard (groovy-contracts evaluates a loop invariant as an iteration begins:
+measured on 6.0.1, never on a loop that runs no iteration), the invariants written before it, and the short-circuit and
+ternary operands around it. A refutation there names no failing call (`INVARIANT_CALL_NOTE`).
+
+`examples/rattle.md` gains the exact score. With runtime checks on, the class scores Rattle's four sheets 167, 300, 133
+and 110.
+
+**Cost:** `verify` went from 22,223 solver checks to 22,433 (14,070 solved to 14,165), UNKNOWN 38 to 39, within the
+ceilings. The 39th was not traced (not the spare-bug case below, which was refuted in that run).
+
+**A refutation at the edge of the budget.** Rattle's `sparebug` (a spare's bonus read from `rolls[i + 1]`) doesn't keep
+the invariant; a sheet showing it takes the solver 1.1 to 2 seconds of its 2, so alone it was refuted once in three runs
+and undecided twice. The case is `expectAny` (refuted or undecided, never proved), and `examples/rattle.md` says so
+instead of quoting a diagnostic. Capping a guarded function's unfolding at two levels was tried and dropped: no faster
+(1.5 s), and `f(2)` through three levels stopped proving.
+
+**Shipped tests:** G596 (10), G595 +3. Mutation-checked, 7 of 7 killed: the equation asserted unguarded; no measure
+needed; no `@Pure` needed; mutual recursion admitted; an invariant's call checked the old way; the earlier invariants
+not assumed; the ternary and short-circuit guards not assumed. Not mutated: the loop guard assumed at an invariant's
+call (no case separates it).
+
+Open: the preconditions of calls written in a method's own `@Requires`/`@Ensures` are not checked (probed:
+`@Ensures({ result == tri(-1) })` is reported as a postcondition that can't be proved, not as a call outside `tri`'s
+precondition; `@Requires({ tri(k) >= 0 })` compiles cleanly); a guarded function whose body doesn't fold (a loop) still
+has no term in a contract; mutual recursion.
+
 ## Perf ceilings re-based (after Phase 542)
 
 The JUnit `test` run (the only place `PerfBudget` is asserted) passed at Phase 542 at 20,961 solver checks / 13,171

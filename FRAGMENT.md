@@ -229,6 +229,11 @@ a coverage metric. In expressions the fragment is:
   factory's nullity and size pinned on the assignment so implicit checks pass too;
 - fuel-bounded inlining of contract-free pure functions (a closed call like
   `pow2(10)` is evaluated to a literal, a symbolic one unfolded);
+- contracted `@Pure` functions as contract vocabulary (Phase 558): a same-class `@Pure` method with a `@Requires`
+  (and a `@Decreases` if it calls itself) is a term in contracts and loop invariants, equal to its body where its
+  `@Requires` holds and unknown elsewhere. Not admitted, and a loud skip as before: one not marked `@Pure`, a
+  recursive one with no `@Decreases`, mutually recursive ones, one whose body doesn't fold to an expression (a loop,
+  a `switch`), and another class's;
 - higher-order functions and algebraic carriers, for *law* proofs: a `java.util.function.Function`'s
   `f.apply(x)` is an uninterpreted function — numeric-returning applications are Int-sorted terms that
   partake in arithmetic (the trace-function machinery of the liveness proofs, Phase 173), a
@@ -511,7 +516,7 @@ and a body whose writes can't be bounded makes the call skip loudly. A location 
 registry spec keep it, and an array's length never changes. The caller havocs exactly that frame, in straight-line
 code, inside expressions and in loop bodies, while `old.x` snapshots pre-state field and array contents (and a
 resized location's size); a contract-free method is a pure
-function only when its frame is empty. A bodiless callee (a registry skeleton, an interface method) keeps the
+function only when its frame is empty (so is a contracted `@Pure` one, where its `@Requires` holds: Phase 558). A bodiless callee (a registry skeleton, an interface method) keeps the
 trusted reading "writes nothing" unless it declares otherwise. A call on a class-typed parameter (`c.bump()`) is
 framed the same way onto the receiver's fields, its `@Ensures` assumed under the receiver and the receiver's
 invariants re-assumed (Phase 350), and likewise on an object field or a local holding one; any other explicit receiver

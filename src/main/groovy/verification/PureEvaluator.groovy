@@ -115,7 +115,7 @@ class PureEvaluator {
      * to the uninterpreted-function bottom, as before.
      */
     Expression unfoldBody(Call c, List<Expression> facts = null) {
-        MethodNode m = resolve(c.name, c.args.size())
+        MethodNode m = resolveAny(c.name, c.args.size())
         if (m == null) return null
         Statement body = (Statement) m.getNodeMetaData(ContractExpansionTransform.ORIGINAL_BODY_KEY)
         if (body == null) body = m.getCode()
@@ -548,12 +548,13 @@ class PureEvaluator {
      * {@code this}, owner-class receiver, or static. Returns null for any other receiver, or for a call
      * that resolves to a contracted method (left to the inter-procedural/induction path).
      */
-    Call callInfo(Expression e) {
+    Call callInfo(Expression e, boolean guarded = false) {
         if (e instanceof StaticMethodCallExpression) {
             StaticMethodCallExpression sce = (StaticMethodCallExpression) e
             if (owner != null && sce.ownerType != null && sce.ownerType.name == owner.name) {
-                return pureCall(sce.method, argsOf(sce.arguments))
+                return pureCall(sce.method, argsOf(sce.arguments), guarded)
             }
+            if (guarded) return null
             // Phase 350 — a static on a SIBLING class of the compilation unit (`Util.tweak(x)`): its body is at hand,
             // so a contract-free function there unfolds like a same-class one, under a class-qualified symbol
             ClassNode sib = sce.ownerType != null ? siblingClass(sce.ownerType.name) : null
@@ -566,7 +567,8 @@ class PureEvaluator {
             boolean sameClass = mce.implicitThis ||
                 (recv instanceof VariableExpression && ((VariableExpression) recv).name == 'this') ||
                 (recv instanceof ClassExpression && owner != null && recv.type?.name == owner.name)
-            if (sameClass) return pureCall(mce.methodAsString, argList(mce))
+            if (sameClass) return pureCall(mce.methodAsString, argList(mce), guarded)
+            if (guarded) return null
             if (recv instanceof ClassExpression) {   // Phase 350 — `Util.tweak(x)` on a sibling class
                 ClassNode sib = siblingClass(recv.type?.name)
                 if (sib != null) return pureCall(sib.nameWithoutPackage + '$' + mce.methodAsString, argList(mce))
@@ -577,9 +579,75 @@ class PureEvaluator {
     }
 
     /** A {@link Call} only if {@code name}/arity resolves to a pure (contract-free) same-class method. */
-    private Call pureCall(String name, List<Expression> args) {
-        if (resolve(name, args.size()) == null) return null
-        new Call(name: name, args: args)
+    private Call pureCall(String name, List<Expression> args, boolean guarded = false) {
+        if (resolve(name, args.size(), guarded) == null) return null
+        Call c = new Call(name: name, args: args, guarded: guarded)
+        // a guarded function is its body or nothing: one that doesn't fold stays with its @Ensures, as before
+        if (guarded && unfoldBody(c) == null) return null
+        c
+    }
+
+    /**
+     * Phase 558 — a same-class call to a CONTRACTED function usable as a term: marked {@code @Pure}, writing nothing,
+     * with a body that folds to an expression, and a {@code @Decreases} if it calls itself. The encoder defines the
+     * term by that body where the function's {@code @Requires} holds ({@link #guardOf}), and says nothing of it elsewhere.
+     * Null for any other call, a contract-free function's included ({@link #callInfo}).
+     */
+    Call guardedCallInfo(Expression e) { callInfo(e, true) }
+
+    /** Phase 558 — a guarded call's {@code [formal names, @Requires]}, or null when the function requires nothing. */
+    Object[] guardOf(Call c) {
+        MethodNode m = c != null && c.guarded ? resolve(c.name, c.args.size(), true) : null
+        Expression req = m != null ? VerifyChecker.requiresAstOf(m) : null
+        if (req == null) return null
+        List<String> formals = new ArrayList<String>()
+        for (Parameter p : m.parameters) formals.add(p.name)
+        [formals, req] as Object[]
+    }
+
+    /** Phase 558 — is a contracted {@code m} a function its body defines? See {@link #guardedCallInfo}. */
+    private static boolean guardedPure(MethodNode m) {
+        if (!m.getAnnotations().any { AnnotationNode an -> an.classNode?.name == 'groovy.transform.Pure' }) return false
+        Set<String> direct = sameClassCalls(m)
+        if (direct == null) return false
+        // through another method and back: no measure is checked across the cycle (mutual recursion is open)
+        Set<String> seen = new HashSet<String>()
+        Deque<String> todo = new ArrayDeque<String>()
+        for (String n : direct) if (n != m.name) todo.add(n)
+        while (!todo.isEmpty()) {
+            String n = todo.poll()
+            if (!seen.add(n)) continue
+            for (MethodNode other : m.declaringClass.getMethods(n)) {
+                Set<String> calls = sameClassCalls(other)
+                if (calls == null || calls.contains(m.name)) return false
+                todo.addAll(calls)
+            }
+        }
+        // its own equation `f(n) == … f(n') …` has a solution only if the recursion ends: the measure is what says so
+        !direct.contains(m.name) || VerifyChecker.declaresDecreases(m)
+    }
+
+    /** Phase 558 — the names of the own-class methods {@code m}'s body calls; null without a body. */
+    private static Set<String> sameClassCalls(MethodNode m) {
+        Statement body = (Statement) m.getNodeMetaData(ContractExpansionTransform.ORIGINAL_BODY_KEY) ?: m.getCode()
+        if (body == null) return null
+        Set<String> out = new HashSet<String>()
+        String cls = m.declaringClass?.name
+        body.visit(new org.codehaus.groovy.ast.CodeVisitorSupport() {
+            @Override void visitMethodCallExpression(MethodCallExpression mce) {
+                Expression recv = mce.objectExpression
+                if (mce.implicitThis || (recv instanceof VariableExpression && ((VariableExpression) recv).name == 'this') ||
+                        (recv instanceof ClassExpression && recv.type?.name == cls)) {
+                    if (mce.methodAsString != null) out.add(mce.methodAsString)
+                }
+                super.visitMethodCallExpression(mce)
+            }
+            @Override void visitStaticMethodCallExpression(StaticMethodCallExpression sce) {
+                if (sce.ownerType?.name == cls) out.add(sce.method)
+                super.visitStaticMethodCallExpression(sce)
+            }
+        })
+        out
     }
 
     /** Phase 350 — another class of the owner's compilation unit, by fully-qualified or simple name; null otherwise. */
@@ -636,7 +704,7 @@ class PureEvaluator {
      */
     ClassNode returnType(Call c) {
         if (c == null) return null
-        MethodNode m = resolve(c.name, c.args.size())
+        MethodNode m = resolveAny(c.name, c.args.size())
         m?.returnType
     }
 
@@ -645,18 +713,23 @@ class PureEvaluator {
      *  translated as an Int term). */
     ClassNode[] paramTypes(Call c) {
         if (c == null) return null
-        MethodNode m = resolve(c.name, c.args.size())
+        MethodNode m = resolveAny(c.name, c.args.size())
         m?.parameters?.collect { it.type } as ClassNode[]
     }
 
-    private MethodNode resolve(String name, int arity) {
+    /** A function by either route: contract-free ({@link #callInfo}) or guarded ({@link #guardedCallInfo}). */
+    private MethodNode resolveAny(String name, int arity) {
+        resolve(name, arity) ?: resolve(name, arity, true)
+    }
+
+    private MethodNode resolve(String name, int arity, boolean guarded = false) {
         if (owner == null || name == null) return null
         ClassNode in = owner
         int q = name.indexOf('$')   // Phase 350 — `Util$tweak`: a sibling class's STATIC, found under its own name
         boolean sibling = false
         if (q > 0) {
             in = siblingClass(name.substring(0, q))
-            if (in == null) return null
+            if (in == null || guarded) return null   // Phase 558 — a guard is read in the caller's scope: own class only
             name = name.substring(q + 1)
             sibling = true
         }
@@ -670,7 +743,8 @@ class PureEvaluator {
             // Phase 347 — and only a method whose body writes nothing caller-visible is a FUNCTION: one that
             // assigns a field or stores into a parameter is framed at its call site instead (VerifyChecker.calleeWrites)
             if (m.parameters.length == arity) {
-                if (hasContract(m)) return null
+                // Phase 558 — unless it is asked for as a guarded function, and is one
+                if (hasContract(m) != guarded || (guarded && !guardedPure(m))) return null
                 // Phase 359 — an instance method a subclass of the unit overrides is a virtual call: its body is the
                 // value only for an exact-class receiver, so it is no function to inline or evaluate
                 if (!m.isStatic() && !VerifyChecker.overriders(m).isEmpty()) return null
@@ -977,6 +1051,8 @@ class PureEvaluator {
     static class Call {
         String name
         List<Expression> args
+        /** Phase 558 — a contracted {@code @Pure} function: its body defines it only where its @Requires holds. */
+        boolean guarded
     }
 
     /**
@@ -1001,7 +1077,7 @@ class PureEvaluator {
     private StateReads stateReadsOf(String name, int arity, Set<String> visiting) {
         StateReads out = new StateReads()
         if (!visiting.add(name + '/' + arity)) return out   // a recursive call reads what the body reads, gathered once
-        MethodNode m = resolve(name, arity)
+        MethodNode m = resolveAny(name, arity)
         if (m == null) return null
         Statement body = (Statement) m.getNodeMetaData(ContractExpansionTransform.ORIGINAL_BODY_KEY)
         if (body == null) body = m.getCode()
@@ -1069,7 +1145,7 @@ class PureEvaluator {
                 super.visitBinaryExpression(be)
             }
             @Override void visitMethodCallExpression(MethodCallExpression mce) {
-                Call inner = callInfo(mce)
+                Call inner = callInfo(mce) ?: callInfo(mce, true)   // Phase 558 — a guarded function is one too
                 if (inner != null) { nested(inner) ; return }
                 // Phase 470 — a call whose value may differ between two calls in one state: an own method that is no
                 // function (a contracted one is only what its @Ensures allows), a library static not known deterministic
@@ -1080,7 +1156,7 @@ class PureEvaluator {
                 super.visitMethodCallExpression(mce)
             }
             @Override void visitStaticMethodCallExpression(StaticMethodCallExpression sm) {
-                Call inner = callInfo(sm)
+                Call inner = callInfo(sm) ?: callInfo(sm, true)
                 if (inner != null) { nested(inner); return }
                 if (!deterministicStatic(sm.ownerType?.name, sm.method, argsOf(sm.arguments).size())) bad[0] = true   // Phase 470
                 super.visitStaticMethodCallExpression(sm)
